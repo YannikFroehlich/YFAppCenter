@@ -362,6 +362,13 @@
                                 <TextBlock Text="Programme" />
                             </DockPanel>
                         </RadioButton>
+                        <!-- Store: zeigt apps.yfserver.de und installiert die eigenen Windows-Programme (MainWindow.Store.cs). -->
+                        <RadioButton Style="{StaticResource NavItem}" GroupName="Nav" Tag="store" Checked="OnNavChecked" AutomationProperties.Name="Store">
+                            <DockPanel>
+                                <TextBlock Style="{StaticResource NavGlyph}" Text="&#xE719;" />
+                                <TextBlock Text="Store" />
+                            </DockPanel>
+                        </RadioButton>
 
                         <!-- Eigene Kategorien; entstehen über das Kontextmenü einer Kachel. -->
                         <TextBlock x:Name="CategoryHeader" Text="KATEGORIEN" Style="{StaticResource NavHeader}" Visibility="Collapsed" />
@@ -467,6 +474,8 @@
 
             <!-- Abstand als Margin statt Padding: der ScrollViewer schneidet am Padding-Rand ab, das kappte
                  die Kachelschatten der äußeren Spalten. -->
+            <!-- Store-Seite (WebView2) unter der Titelleiste; wird beim ersten Öffnen erzeugt. -->
+            <Grid x:Name="StoreHost" Grid.Row="1" Visibility="Collapsed" Panel.ZIndex="3" />
             <ScrollViewer x:Name="ContentScroll" Grid.RowSpan="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           ScrollChanged="OnContentScrolled" SizeChanged="OnContentSizeChanged">
                 <StackPanel x:Name="ContentHost">

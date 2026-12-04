@@ -1,0 +1,171 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace YFAppCenter;
+
+/// <summary>
+/// Store für die eigenen Windows-Programme. Die Seite ist apps.yfserver.de (Repo yf-apps, dort web/app.js), der Katalog
+/// repo.yfserver.de/repo/windows.json (yf-apps/windows.tsv). Installiert wird nur, was im Katalog steht, aus den
+/// GitHub-Releases des Projekts kommt und dessen SHA-256 stimmt; die Programme aktualisieren sich danach selbst (Velopack).
+/// </summary>
+internal static partial class Store
+{
+#if DEBUG
+    // Zum Testen einer lokalen Store-Seite vor dem Deploy, etwa YFAPPCENTER_STORE_URL=http://localhost:4324/
+    public static readonly string PageUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_STORE_URL") ?? "https://apps.yfserver.de/";
+#else
+    public const string PageUrl = "https://apps.yfserver.de/";
+#endif
+#if DEBUG
+    private static readonly string CatalogUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_CATALOG_URL") ?? "https://repo.yfserver.de/repo/windows.json";
+#else
+    private const string CatalogUrl = "https://repo.yfserver.de/repo/windows.json";
+#endif
+    private const string Owner = "YannikFroehlich";
+    private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
+
+    /// <summary>Ein Programm aus windows.json. <see cref="Key"/> ist sein Schlüssel unter „Uninstall“ (bei Velopack die packId).</summary>
+    public sealed record Entry(string Repo, string Version, string Name, string Url, string Sha256, string Key);
+
+    public static string DataFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YFAppCenter", "WebView2");
+
+    /// <summary>Nur die Store-Seite selbst darf in der WebView laufen und Installationen anstoßen.</summary>
+    public static bool IsStorePage(string? uri) =>
+        Uri.TryCreate(uri, UriKind.Absolute, out var u) && new Uri(PageUrl) is var page
+        && u.Scheme == page.Scheme && u.IdnHost == page.IdnHost && u.Port == page.Port;
+
+    public static async Task<Dictionary<string, Entry>> LoadCatalogAsync(HttpClient http, CancellationToken cancel = default) =>
+        Parse(await http.GetStringAsync(CatalogUrl, cancel));
+
+    /// <summary>Liest windows.json und lässt jeden Eintrag weg, der nicht sicher installierbar ist (siehe <see cref="IsSafe"/>).</summary>
+    public static Dictionary<string, Entry> Parse(string json)
+    {
+        var result = new Dictionary<string, Entry>();
+        using var doc = JsonDocument.Parse(json);
+        foreach (var app in doc.RootElement.EnumerateObject())
+        {
+            if (app.Value.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            string Text(string name) => app.Value.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+            var entry = new Entry(app.Name, Text("version"), Text("name"), Text("url"), Text("sha256").ToLowerInvariant(), Text("key"));
+            if (IsSafe(entry))
+            {
+                result[entry.Repo] = entry;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Eine .exe aus einem Release eines eigenen Repos, mit Prüfsumme und harmlosem Registry-Namen. So kann auch ein
+    /// manipulierter Katalog nur eigene Installer starten, und nur unverändert.
+    /// </summary>
+    internal static bool IsSafe(Entry e) =>
+        RepoName().IsMatch(e.Repo) && e.Repo.StartsWith(Owner + "/", StringComparison.Ordinal)
+        && FileName().IsMatch(e.Name) && e.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+        && TagOf(e.Url) is not ("" or "." or "..") && e.Url == $"https://github.com/{e.Repo}/releases/download/{Uri.EscapeDataString(TagOf(e.Url))}/{e.Name}"
+        && Sha256().IsMatch(e.Sha256)
+        && KeyName().IsMatch(e.Key);
+
+    private static string TagOf(string url)
+    {
+        var parts = url.Split('/');
+        return parts.Length == 9 ? Uri.UnescapeDataString(parts[7]) : "";
+    }
+
+    /// <summary>Installierte Version laut Registry (Velopack hält DisplayVersion bei jedem Update aktuell), sonst null.</summary>
+    public static string? InstalledVersion(string key)
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(UninstallKey + key);
+        return k?.GetValue("DisplayVersion") as string is { Length: > 0 } v && k.GetValue("UninstallString") is string { Length: > 0 } ? v : null;
+    }
+
+    /// <summary>Startdatei eines installierten Programms: DisplayIcon zeigt bei Velopack auf die EXE in „current“.</summary>
+    public static string? MainExe(string key)
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(UninstallKey + key);
+        var path = (k?.GetValue("DisplayIcon") as string)?.Split(',')[0].Trim('"');
+        return path is not null && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path) ? path : null;
+    }
+
+    /// <summary>Lädt den Installer in einen eigenen Temp-Ordner und prüft die Prüfsumme; bei Abweichung wird die Datei gelöscht.</summary>
+    public static async Task<string> DownloadAsync(HttpClient http, Entry entry, IProgress<double> progress, CancellationToken cancel = default)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "YFAppCenter-Store");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, entry.Name);
+        using (var response = await http.GetAsync(entry.Url, HttpCompletionOption.ResponseHeadersRead, cancel))
+        {
+            response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength ?? 0;
+            await using var source = await response.Content.ReadAsStreamAsync(cancel);
+            await using var target = File.Create(path);
+            var buffer = new byte[81920];
+            long done = 0;
+            int read;
+            while ((read = await source.ReadAsync(buffer, cancel)) > 0)
+            {
+                await target.WriteAsync(buffer.AsMemory(0, read), cancel);
+                done += read;
+                if (total > 0)
+                {
+                    progress.Report((double)done / total);
+                }
+            }
+        }
+
+        if (!HashMatches(path, entry.Sha256))
+        {
+            File.Delete(path);
+            throw new InvalidDataException("Prüfsumme stimmt nicht");
+        }
+
+        return path;
+    }
+
+    internal static bool HashMatches(string path, string sha256)
+    {
+        using var file = File.OpenRead(path);
+        return Convert.ToHexStringLower(SHA256.HashData(file)) == sha256;
+    }
+
+    /// <summary>Velopack-Setup ohne Fenster; über eine ältere Installation gestartet, ersetzt es sie durch die neue Version.</summary>
+    public static async Task RunInstallerAsync(string path, CancellationToken cancel = default)
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(path, "--silent") { UseShellExecute = false })
+                ?? throw new InvalidOperationException("Installer startet nicht");
+            await process.WaitForExitAsync(cancel);
+            if (process.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"Installer meldet Fehler {process.ExitCode}");
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [GeneratedRegex(@"^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")]
+    private static partial Regex RepoName();
+
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")]
+    private static partial Regex FileName();
+
+    [GeneratedRegex(@"^[0-9a-f]{64}$")]
+    private static partial Regex Sha256();
+
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+    private static partial Regex KeyName();
+}

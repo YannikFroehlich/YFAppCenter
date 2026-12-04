@@ -23,6 +23,7 @@ Ein Launcher für Windows 11, der installierte Spiele aller gängigen Launcher u
 - Vollbild per F11 oder Knopf; optional direkt im Vollbild starten, auch beim Windows-Start
 - Infobereich-Symbol, optional mit Windows starten
 - Automatische Updates über die GitHub-Releases
+- Store: meine anderen Windows-Programme (YFRemote, YFTimeTracker, …) mit einem Klick installieren und aktualisieren; zeigt [apps.yfserver.de](https://apps.yfserver.de), prüft jeden Installer per SHA-256
 
 ## Installation
 

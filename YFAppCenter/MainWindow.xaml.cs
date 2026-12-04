@@ -612,8 +612,19 @@ public partial class MainWindow : Window
 
     private void OnNavChecked(object sender, RoutedEventArgs e)
     {
+        if (sender is not RadioButton { Tag: string tag })
+        {
+            return;
+        }
+
+        // Der Store ist eine eigene Seite (MainWindow.Store.cs); die Bibliothek mit ihrem Filter bleibt dahinter stehen.
+        // Vor dem Laden (Startseite wird beim Aufbau angehakt) gibt es den Store-Bereich noch nicht.
+        if (IsLoaded)
+        {
+            ShowStore(tag == "store");
+        }
         // Beim Neuaufbau der Kategorieliste wird der gewählte Eintrag erneut angehakt; dann nichts tun.
-        if (sender is not RadioButton { Tag: string tag } || tag == filter)
+        if (tag == "store" || tag == filter)
         {
             return;
         }

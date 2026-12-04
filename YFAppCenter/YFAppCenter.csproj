@@ -21,6 +21,8 @@
     <!-- Spielerkennung kommt direkt aus YFTimeTracker (Git-Submodul), damit beide Programme dieselben Spiele finden. -->
     <ProjectReference Include="..\external\YFTimeTracker\YFTimeTracker.Windows\YFTimeTracker.Windows.csproj" />
     <PackageReference Include="Velopack" Version="1.2.161" />
+    <!-- Bereich „Store“ (MainWindow.Store.cs); die Laufzeit ist in Windows 11 eingebaut. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
     <Resource Include="AppCenter.ico" />
     <InternalsVisibleTo Include="YFAppCenter.Tests" />
     <!-- Sonst kollidieren WinForms-Typen (Button, MessageBox …) mit denen von WPF. -->
