@@ -136,6 +136,14 @@ public partial class MainWindow
         }
 
         string? error = null;
+        if (Store.IsMachineInstall(entry.Key))
+        {
+            // Ein Setup legte sonst eine zweite Kopie nur für diesen Benutzer an.
+            storeBusy.Remove(repo);
+            PostStore(new { repo, progress = (object?)null, error = "für alle Benutzer installiert, aktualisiert sich selbst" });
+            return;
+        }
+
         try
         {
             var last = -1;

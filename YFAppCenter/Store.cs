@@ -82,19 +82,57 @@ internal static partial class Store
         return parts.Length == 9 ? Uri.UnescapeDataString(parts[7]) : "";
     }
 
-    /// <summary>Installierte Version laut Registry (Velopack hält DisplayVersion bei jedem Update aktuell), sonst null.</summary>
+    /// <summary>
+    /// Installierte Version, sonst null. Gesucht wird die Installation nur für diesen Benutzer (HKCU, Velopack-Setup)
+    /// und die für alle Benutzer (HKLM „MSI:&lt;key&gt;“, Velopack-MSI). Die Version kommt aus current\sq.version: Velopack
+    /// aktualisiert sie bei jedem Update, DisplayVersion des MSI-Eintrags bleibt auf der zuerst installierten stehen.
+    /// </summary>
     public static string? InstalledVersion(string key)
     {
-        using var k = Registry.CurrentUser.OpenSubKey(UninstallKey + key);
-        return k?.GetValue("DisplayVersion") as string is { Length: > 0 } v && k.GetValue("UninstallString") is string { Length: > 0 } ? v : null;
+        using var k = OpenUninstall(key, out _);
+        if (k?.GetValue("UninstallString") is not string { Length: > 0 })
+        {
+            return null;
+        }
+
+        return (k.GetValue("InstallLocation") is string { Length: > 0 } location ? ReadVelopackVersion(location) : null)
+            ?? k.GetValue("DisplayVersion") as string;
     }
 
-    /// <summary>Startdatei eines installierten Programms: DisplayIcon zeigt bei Velopack auf die EXE in „current“.</summary>
+    /// <summary>Für alle Benutzer installiert (MSI): solche Programme aktualisieren sich selbst, ein Setup daneben legte eine zweite Kopie an.</summary>
+    public static bool IsMachineInstall(string key)
+    {
+        using var k = OpenUninstall(key, out var machine);
+        return k is not null && machine;
+    }
+
+    /// <summary>Startdatei eines installierten Programms: DisplayIcon zeigt bei Velopack auf die EXE (Setup: in „current“, MSI: der Starter).</summary>
     public static string? MainExe(string key)
     {
-        using var k = Registry.CurrentUser.OpenSubKey(UninstallKey + key);
+        using var k = OpenUninstall(key, out _);
         var path = (k?.GetValue("DisplayIcon") as string)?.Split(',')[0].Trim('"');
         return path is not null && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path) ? path : null;
+    }
+
+    private static RegistryKey? OpenUninstall(string key, out bool machine)
+    {
+        var user = Registry.CurrentUser.OpenSubKey(UninstallKey + key);
+        machine = user is null;
+        return user ?? Registry.LocalMachine.OpenSubKey(UninstallKey + "MSI:" + key);
+    }
+
+    /// <summary>Version aus &lt;Installationsordner&gt;\current\sq.version (NuGet-Manifest von Velopack), sonst null.</summary>
+    internal static string? ReadVelopackVersion(string installDir)
+    {
+        try
+        {
+            var doc = System.Xml.Linq.XDocument.Load(Path.Combine(installDir, "current", "sq.version"));
+            return doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "version")?.Value is { Length: > 0 } v ? v : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Lädt den Installer in einen eigenen Temp-Ordner und prüft die Prüfsumme; bei Abweichung wird die Datei gelöscht.</summary>

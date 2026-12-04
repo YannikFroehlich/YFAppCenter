@@ -43,6 +43,24 @@ public sealed class StoreTests
     }
 
     [TestMethod]
+    public void Version_comes_from_velopacks_sq_version()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            Assert.IsNull(Store.ReadVelopackVersion(dir));
+            Directory.CreateDirectory(Path.Combine(dir, "current"));
+            File.WriteAllText(Path.Combine(dir, "current", "sq.version"),
+                """<?xml version="1.0" encoding="utf-8"?><package xmlns="http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd"><metadata><id>YFRemote</id><version>2.74.2</version></metadata></package>""");
+            Assert.AreEqual("2.74.2", Store.ReadVelopackVersion(dir));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [TestMethod]
     public void Hash_check_compares_the_file_content()
     {
         var path = Path.GetTempFileName();
