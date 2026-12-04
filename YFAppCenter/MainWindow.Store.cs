@@ -159,6 +159,7 @@ public partial class MainWindow
             });
             var path = await Store.DownloadAsync(StoreHttp, entry, progress);
             PostStore(new { repo, progress = "install" });
+            await Store.CloseRunningAsync(entry.Key);
             await Store.RunInstallerAsync(path);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException

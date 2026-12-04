@@ -114,6 +114,157 @@ internal static partial class Store
         return path is not null && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path) ? path : null;
     }
 
+    /// <summary>Installationsordner eines installierten Programms aus dem Uninstall-Eintrag, sonst null.</summary>
+    public static string? InstallLocation(string key)
+    {
+        using var k = OpenUninstall(key, out _);
+        return k?.GetValue("InstallLocation") is string { Length: > 0 } dir && Directory.Exists(dir) ? dir : null;
+    }
+
+    /// <summary>
+    /// Beendet alle laufenden Prozesse im Installationsordner des Programms, bevor ein Update-Setup läuft –
+    /// sonst sperrt Windows die Dateien in „current“ und der Installer schlägt mit „in Benutzung“ fehl.
+    /// </summary>
+    public static async Task CloseRunningAsync(string key, CancellationToken cancel = default)
+    {
+        var location = InstallLocation(key);
+        if (location is null)
+        {
+            return;
+        }
+
+        var stoppedAny = await Task.Run(() => CloseProcessesInDirectory(location), cancel);
+        if (stoppedAny)
+        {
+            // Kurz warten, bis Windows alle Datei-Handles im Installationsordner freigegeben hat.
+            await Task.Delay(350, cancel);
+        }
+    }
+
+    internal static bool IsPathInDirectory(string? filePath, string directory)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(directory))
+        {
+            return false;
+        }
+
+        var root = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static bool CloseProcessesInDirectory(string directory)
+    {
+        var selfPid = Environment.ProcessId;
+        var matched = new List<Process>();
+        foreach (var p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.Id == selfPid)
+                {
+                    p.Dispose();
+                    continue;
+                }
+
+                string? exe;
+                try
+                {
+                    exe = p.MainModule?.FileName;
+                }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    p.Dispose();
+                    continue;
+                }
+
+                if (IsPathInDirectory(exe, directory))
+                {
+                    matched.Add(p);
+                }
+                else
+                {
+                    p.Dispose();
+                }
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                p.Dispose();
+            }
+        }
+
+        if (matched.Count == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            // Erst sauber über das Hauptfenster schließen (speichert Zustand), dann notfalls hart beenden (Tray-Apps).
+            foreach (var p in matched)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.CloseMainWindow();
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                }
+            }
+
+            var deadline = Stopwatch.StartNew();
+            foreach (var p in matched)
+            {
+                try
+                {
+                    var remaining = (int)Math.Max(0, 2500 - deadline.ElapsedMilliseconds);
+                    if (!p.HasExited && remaining > 0)
+                    {
+                        p.WaitForExit(remaining);
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                }
+            }
+
+            foreach (var p in matched)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.Kill(entireProcessTree: true);
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            foreach (var p in matched)
+            {
+                p.Dispose();
+            }
+        }
+    }
+
     private static RegistryKey? OpenUninstall(string key, out bool machine)
     {
         var user = Registry.CurrentUser.OpenSubKey(UninstallKey + key);

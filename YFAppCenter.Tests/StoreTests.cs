@@ -75,4 +75,15 @@ public sealed class StoreTests
             File.Delete(path);
         }
     }
+
+    [TestMethod]
+    public void Path_matching_only_matches_executables_inside_install_directory()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "YFRemote");
+        Assert.IsTrue(Store.IsPathInDirectory(Path.Combine(dir, "current", "YFRemote.exe"), dir));
+        Assert.IsTrue(Store.IsPathInDirectory(Path.Combine(dir, "YFRemote.exe"), dir + Path.DirectorySeparatorChar));
+        Assert.IsFalse(Store.IsPathInDirectory(Path.Combine(Path.GetTempPath(), "YFRemote2", "YFRemote.exe"), dir));
+        Assert.IsFalse(Store.IsPathInDirectory(null, dir));
+        Assert.IsFalse(Store.IsPathInDirectory("", dir));
+    }
 }
