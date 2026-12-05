@@ -23,8 +23,10 @@ internal static partial class Store
 #endif
 #if DEBUG
     private static readonly string CatalogUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_CATALOG_URL") ?? "https://repo.yfserver.de/repo/windows.json";
+    private static readonly string PrivateCatalogUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_PRIVATE_CATALOG_URL") ?? "https://repo.yfserver.de/private/repo/windows.json";
 #else
     private const string CatalogUrl = "https://repo.yfserver.de/repo/windows.json";
+    private const string PrivateCatalogUrl = "https://repo.yfserver.de/private/repo/windows.json";
 #endif
     private const string Owner = "YannikFroehlich";
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
@@ -39,8 +41,32 @@ internal static partial class Store
         Uri.TryCreate(uri, UriKind.Absolute, out var u) && new Uri(PageUrl) is var page
         && u.Scheme == page.Scheme && u.IdnHost == page.IdnHost && u.Port == page.Port;
 
-    public static async Task<Dictionary<string, Entry>> LoadCatalogAsync(HttpClient http, CancellationToken cancel = default) =>
-        Parse(await http.GetStringAsync(CatalogUrl, cancel));
+    public static async Task<Dictionary<string, Entry>> LoadCatalogAsync(HttpClient http, string? basicAuthToken = null, CancellationToken cancel = default)
+    {
+        var catalog = Parse(await http.GetStringAsync(CatalogUrl, cancel));
+        if (!string.IsNullOrWhiteSpace(basicAuthToken))
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, PrivateCatalogUrl);
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", basicAuthToken);
+                using var res = await http.SendAsync(req, cancel);
+                if (res.IsSuccessStatusCode)
+                {
+                    foreach (var (repo, entry) in Parse(await res.Content.ReadAsStringAsync(cancel)))
+                    {
+                        catalog["private:" + repo] = entry;
+                    }
+                }
+            }
+            catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException or FormatException)
+            {
+                Debug.WriteLine(e);
+            }
+        }
+
+        return catalog;
+    }
 
     /// <summary>Liest windows.json und lässt jeden Eintrag weg, der nicht sicher installierbar ist (siehe <see cref="IsSafe"/>).</summary>
     public static Dictionary<string, Entry> Parse(string json)

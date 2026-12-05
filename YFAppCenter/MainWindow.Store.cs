@@ -20,6 +20,7 @@ public partial class MainWindow
     private static readonly HttpClient StoreHttp = new() { DefaultRequestHeaders = { { "User-Agent", "YFAppCenter" } } };
     private WebView2? storeView;
     private Dictionary<string, Store.Entry> storeCatalog = [];
+    private string? storeAuth;
     private readonly HashSet<string> storeBusy = [];
 
     /// <summary>Zeigt den Store statt der Bibliothek oder umgekehrt; die WebView entsteht beim ersten Öffnen.</summary>
@@ -92,15 +93,27 @@ public partial class MainWindow
         }
 
         string act, repo;
+        string? auth = null;
+        var hasAuth = false;
         try
         {
             using var message = JsonDocument.Parse(e.WebMessageAsJson);
             act = message.RootElement.GetProperty("act").GetString() ?? "";
             repo = message.RootElement.TryGetProperty("repo", out var r) ? r.GetString() ?? "" : "";
+            if (message.RootElement.TryGetProperty("auth", out var a))
+            {
+                hasAuth = true;
+                auth = a.ValueKind == JsonValueKind.String ? a.GetString() : null;
+            }
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             return;
+        }
+
+        if (hasAuth)
+        {
+            storeAuth = string.IsNullOrWhiteSpace(auth) ? null : auth;
         }
 
         try
@@ -108,7 +121,7 @@ public partial class MainWindow
             switch (act)
             {
                 case "hello":
-                    storeCatalog = await Store.LoadCatalogAsync(StoreHttp);
+                    storeCatalog = await Store.LoadCatalogAsync(StoreHttp, storeAuth);
                     PostInstalled();
                     break;
                 case "open" when storeCatalog.TryGetValue(repo, out var entry) && Store.MainExe(entry.Key) is { } exe:
@@ -129,7 +142,7 @@ public partial class MainWindow
     private async Task InstallFromStoreAsync(string repo)
     {
         // Immer den frischen Katalog: so installiert der Store die Version, die die Seite gerade anzeigt.
-        storeCatalog = await Store.LoadCatalogAsync(StoreHttp);
+        storeCatalog = await Store.LoadCatalogAsync(StoreHttp, storeAuth);
         if (!storeCatalog.TryGetValue(repo, out var entry) || entry.Repo == "YannikFroehlich/YFAppCenter" || !storeBusy.Add(repo))
         {
             return;
@@ -177,10 +190,10 @@ public partial class MainWindow
     }
 
     private void PostInstalled() =>
-        PostStore(new { installed = storeCatalog.Values
-            .Select(entry => (entry.Repo, Version: Store.InstalledVersion(entry.Key)))
+        PostStore(new { installed = storeCatalog
+            .Select(kv => (Key: kv.Key, Version: Store.InstalledVersion(kv.Value.Key)))
             .Where(app => app.Version is not null)
-            .ToDictionary(app => app.Repo, app => app.Version) });
+            .ToDictionary(app => app.Key, app => app.Version) });
 
     private void PostStore(object message) => storeView?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(message));
 }

@@ -21,6 +21,18 @@ public sealed class StoreTests
     }
 
     [TestMethod]
+    public void Accepts_a_develop_prerelease_installer_with_separate_pack_id()
+    {
+        var json = Catalog(
+            url: "https://github.com/YannikFroehlich/YFRemote.Server/releases/download/develop/YFRemoteDev-win-Setup-2.74.2-dev.123.exe",
+            name: "YFRemoteDev-win-Setup-2.74.2-dev.123.exe",
+            key: "YFRemoteDev");
+        var entry = Store.Parse(json)["YannikFroehlich/YFRemote.Server"];
+        Assert.AreEqual("YFRemoteDev", entry.Key);
+        Assert.AreEqual("YFRemoteDev-win-Setup-2.74.2-dev.123.exe", entry.Name);
+    }
+
+    [TestMethod]
     [DataRow("Someone/YFRemote.Server", "https://github.com/Someone/YFRemote.Server/releases/download/v1/YFRemote-win-Setup-2.74.2.exe", "YFRemote-win-Setup-2.74.2.exe", Hash, "YFRemote")]
     [DataRow("YannikFroehlich/YFRemote.Server", "https://evil.example/YFRemote-win-Setup-2.74.2.exe", "YFRemote-win-Setup-2.74.2.exe", Hash, "YFRemote")]
     [DataRow("YannikFroehlich/YFRemote.Server", "https://github.com/YannikFroehlich/Other/releases/download/v1/YFRemote-win-Setup-2.74.2.exe", "YFRemote-win-Setup-2.74.2.exe", Hash, "YFRemote")]
