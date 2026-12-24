@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -22,9 +22,6 @@ public partial class MainWindow : Window
     private WindowState stateBeforeFullscreen = WindowState.Normal;
     private bool fullscreen;
 
-    // Kacheln pro Zeile; „Zuletzt gestartet“ und „Meistgespielt“ bleiben auf der Startseite eine einzige Reihe.
-    private int homeColumns = 4;
-
     private List<LibraryEntry> library = Library.Load();
     private List<LibraryEntry> visible = [];
     private string filter = "all";
@@ -34,32 +31,18 @@ public partial class MainWindow : Window
     private bool rescanOnActivate;
     private readonly System.Windows.Threading.DispatcherTimer runningTimer = new() { Interval = TimeSpan.FromSeconds(5) };
 
-    // Dauerhafte Effekte nur, wenn Windows-Animationen an sind und eine Grafikkarte rendert (nicht etwa über Remotedesktop).
+    // Übergänge nur, wenn Windows-Animationen an sind und eine Grafikkarte rendert (nicht etwa über Remotedesktop).
+    // Dauerhaft laufende Effekte gibt es bewusst keine: ruht die Maus, zeichnet die App nichts.
     private readonly bool motion = SystemParameters.ClientAreaAnimation && RenderCapability.Tier >> 16 == 2;
-    private readonly Storyboard? ambient;
 
     public MainWindow()
     {
         InitializeComponent();
-        if (motion)
-        {
-            // Ressourcen aus XAML sind eingefroren; animieren lässt sich nur eine Kopie.
-            var runningPulse = ((Brush)FindResource("RunningBrush")).Clone();
-            Resources["RunningBrush"] = runningPulse;
-            RegisterName("RunningPulse", runningPulse);
-            ambient = (Storyboard)FindResource("AmbientLoop");
-            ambient.Begin(this, isControllable: true);
-            ambient.Pause(this);
-        }
-
+        SetUpRows();
         windowFrame = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         // Kachelbilder in der tatsächlich benötigten Auflösung laden (auf großen Bildschirmen bis gut 300 px breit).
         ImageCache.TileWidth = (int)(340 * VisualTreeHelper.GetDpi(this).DpiScaleX);
-        AutostartBox.IsChecked = Autostart.IsEnabled;
-        StartFullscreenBox.IsChecked = settings.StartFullscreen;
-        FullscreenAtLogonBox.IsChecked = settings.FullscreenAtLogon;
-        FullscreenAtLogonBox.IsEnabled = Autostart.IsEnabled;
-        SortBox.SelectedItem = SortBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == settings.Sort) ?? SortBox.Items[0];
+        SetUpSettings();
         SetUpTray();
         IsVisibleChanged += OnVisibilityChanged;
         var atLogon = Environment.GetCommandLineArgs().Contains(Autostart.MinimizedArgument);
@@ -81,19 +64,18 @@ public partial class MainWindow : Window
         }
         else
         {
-            Loaded += async (_, _) => await RescanAsync();
+            // Erst zeigen, dann suchen: das Fenster steht sofort mit der gespeicherten Bibliothek.
+            ContentRendered += async (_, _) => await RescanAsync();
         }
 
         Refresh();
-        Loaded += (_, _) => ShowPage();
-        // Laufende Programme, Controller und Effekte nur, solange das Fenster im Vordergrund ist: beim Spielen kosten sie nichts.
+        // Laufende Programme und Controller nur, solange das Fenster im Vordergrund ist: beim Spielen kosten sie nichts.
         runningTimer.Tick += async (_, _) => await UpdateRunningAsync();
         padTimer.Tick += (_, _) => PollGamepad();
         Activated += async (_, _) =>
         {
             runningTimer.Start();
             padTimer.Start();
-            ambient?.Resume(this);
             if (rescanOnActivate)
             {
                 rescanOnActivate = false;
@@ -109,9 +91,7 @@ public partial class MainWindow : Window
         {
             runningTimer.Stop();
             padTimer.Stop();
-            ambient?.Pause(this);
         };
-        LogoPanel.ToolTip = $"Version {AppUpdater.CurrentVersion}";
         AppUpdater.SyncInstalledVersion();
         Loaded += async (_, _) => await CheckForUpdateAsync();
         updateTimer.Tick += async (_, _) => await CheckForUpdateAsync();
@@ -136,8 +116,8 @@ public partial class MainWindow : Window
         {
             if (await AppUpdater.DownloadUpdateAsync() is { } version && !trayUpdateItem.Available)
             {
-                UpdateText.Text = $"Version {version} ist bereit";
-                UpdatePanel.Visibility = Visibility.Visible;
+                UpdateButton.Content = $"Version {version} installieren";
+                UpdateButton.Visibility = Visibility.Visible;
                 trayUpdateItem.Text = $"Version {version} installieren";
                 trayUpdateItem.Available = true;
                 // Im Infobereich (etwa nach dem Autostart) sieht man den Hinweis im Fenster nicht; einmal pro Version melden.
@@ -185,7 +165,8 @@ public partial class MainWindow : Window
     }
 
     private async Task RescanAsync()
-    {        RescanButton.IsEnabled = false;
+    {
+        RescanButton.IsEnabled = false;
         StatusText.Text = "Suche installierte Spiele …";
         try
         {
@@ -210,6 +191,19 @@ public partial class MainWindow : Window
         }
 
         Refresh();
+        // Das Detailpanel zeigt noch den Eintrag von vor der Suche.
+        if (DetailsEntry is { } shown)
+        {
+            if (library.Find(entry => entry.Id == shown.Id) is { } current)
+            {
+                ShowDetails(current);
+            }
+            else
+            {
+                CloseDetails();
+            }
+        }
+
         await UpdatePlaytimeAsync();
         if (await StoreArt.FetchMissingAsync(library))
         {
@@ -253,13 +247,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <param name="Times">Spielzeit im Zeitraum des Bereichs (Seite „Spielzeit“); dann zeigen die Kacheln diese statt der Gesamtzeit.</param>
-    public sealed record Section(string Title, IReadOnlyList<LibraryEntry> Items, IReadOnlyDictionary<string, TimeSpan>? Times = null)
-    {
-        // Name des Bereichs für Bedienungshilfen wie die Sprachausgabe.
-        public override string ToString() => Title;
-    }
-
     public sealed record CategoryItem(string Name, int Count, bool IsSelected);
 
     private const string CategoryPrefix = "cat:";
@@ -278,13 +265,16 @@ public partial class MainWindow : Window
 
     private void Refresh()
     {
-        // Nach dem Neuaufbau soll der Fokus auf derselben Kachel bleiben (wichtig für Controller und Tastatur).
-        var focusedEntry = Keyboard.FocusedElement is Button { DataContext: LibraryEntry entryWithFocus } focusedButton && IsTile(focusedButton)
-            ? entryWithFocus
-            : null;
-        if (focusedEntry is not null)
+        // Nach einem Umbau soll der Fokus auf derselben Kachel bleiben (wichtig für Controller und Tastatur).
+        if (EntryOf(Keyboard.FocusedElement) is { } focusedEntry && Keyboard.FocusedElement is Button focusedTile && Rows.IsAncestorOf(focusedTile))
         {
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => FocusTile(focusedEntry));
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                if (EntryOf(Keyboard.FocusedElement)?.Id != focusedEntry.Id && !SearchBox.IsKeyboardFocused && !OverlayOpen)
+                {
+                    FocusTile(focusedEntry);
+                }
+            });
         }
 
         var query = SearchBox.Text.Trim();
@@ -293,12 +283,6 @@ public partial class MainWindow : Window
         {
             entry.IsRunning = runningIds.Contains(entry.Id);
         }
-
-        CountAll.Text = pool.Count.ToString();
-        CountFavorites.Text = pool.Count(entry => entry.Favorite).ToString();
-        CountRecent.Text = Math.Min(RecentCount, pool.Count(entry => entry.LastLaunched is not null)).ToString();
-        CountGames.Text = pool.Count(entry => entry.IsGame).ToString();
-        CountApps.Text = pool.Count(entry => !entry.IsGame).ToString();
 
         var categories = pool
             .Where(entry => entry.Category is not null)
@@ -314,7 +298,6 @@ public partial class MainWindow : Window
         }
 
         BuildCategoryNav(categories);
-        CategoryHeader.Visibility = categories.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var isHome = filter == "all" && query.Length == 0;
         var sources = pool.Select(entry => entry.SourceName).Distinct().Order(StringComparer.CurrentCultureIgnoreCase).Prepend(AllSources).ToList();
@@ -327,7 +310,7 @@ public partial class MainWindow : Window
             updatingFilters = false;
         }
 
-        var matches = pool
+        var scored = pool
             .Where(entry => filter switch
             {
                 "games" => entry.IsGame,
@@ -338,60 +321,83 @@ public partial class MainWindow : Window
                 _ when SelectedCategory is { } category => entry.Category == category,
                 _ => true
             })
-            .Where(entry => entry.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase))
             // Der Launcher-Filter steht in der Seitenüberschrift; die Startseite hat keine und zeigt immer alles.
             .Where(entry => isHome || sourceFilter == AllSources || entry.SourceName == sourceFilter)
+            .Select(entry => (Entry: entry, Score: AppSearch.Score(entry.DisplayName, query)))
+            .Where(match => match.Score is not null)
+            .OrderBy(match => match.Entry.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
-        var byName = matches.OrderBy(entry => entry.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
-        var recent = matches.Where(entry => entry.LastLaunched is not null).OrderByDescending(entry => entry.LastLaunched);
+        var byName = scored.Select(match => match.Entry).ToList();
+        var recent = byName.Where(entry => entry.LastLaunched is not null).OrderByDescending(entry => entry.LastLaunched);
         // OrderBy ist stabil: bei Gleichstand bleibt die alphabetische Reihenfolge.
-        IEnumerable<LibraryEntry> sorted = settings.Sort switch
-        {
-            "recent" => byName.OrderByDescending(entry => entry.LastLaunched ?? DateTime.MinValue),
-            "playtime" => byName.OrderByDescending(entry => entry.Playtime ?? TimeSpan.Zero),
-            _ => byName.OrderByDescending(entry => entry.Favorite)
-        };
-        // Vor den Bereichen, denn das Spiel im Banner soll nicht direkt darunter noch einmal auftauchen.
-        UpdateHero(pool, isHome);
+        IEnumerable<LibraryEntry> sorted = query.Length > 0
+            ? scored.OrderByDescending(match => match.Score).Select(match => match.Entry)
+            : settings.Sort switch
+            {
+                "recent" => byName.OrderByDescending(entry => entry.LastLaunched ?? DateTime.MinValue),
+                "playtime" => byName.OrderByDescending(entry => entry.Playtime ?? TimeSpan.Zero),
+                _ => byName.OrderByDescending(entry => entry.Favorite)
+            };
+        // Vor den Bereichen, denn das Spiel auf der Startbühne soll nicht direkt darunter noch einmal auftauchen.
+        UpdateHero(pool);
 
-        List<Section> sections = filter switch
-        {
-            // Startseite ohne Suche: in Bereiche gegliedert, wie ein Startmenü.
-            "all" when query.Length == 0 =>
+        List<object> content = isHome
+            // Startseite: in Bereiche gegliedert. „Zuletzt gestartet“ und „Meistgespielt“ bleiben je eine einzige Reihe.
+            ?
             [
-                new("Läuft gerade", byName.Where(entry => entry.IsRunning).ToList()),
-                new("Zuletzt gestartet", recent.Where(entry => entry != featured).Take(homeColumns).ToList()),
-                new("Meistgespielt", matches.Where(entry => entry.Playtime is not null).OrderByDescending(entry => entry.Playtime)
-                    .Take(homeColumns).ToList()),
-                new("Favoriten", byName.Where(entry => entry.Favorite).ToList()),
-                .. categories.Select(category => new Section(category.Name, byName.Where(entry => entry.Category == category.Name).ToList())),
+                .. SectionRows("Läuft gerade", byName.Where(entry => entry.IsRunning && entry != featured).ToList()),
+                .. SectionRows("Zuletzt gestartet", recent.Where(entry => entry != featured).Take(tileColumns).ToList(), ""),
+                .. SectionRows("Meistgespielt", byName.Where(entry => entry.Playtime is not null).OrderByDescending(entry => entry.Playtime)
+                    .Take(tileColumns).ToList(), ""),
+                .. SectionRows("Favoriten", byName.Where(entry => entry.Favorite).ToList()),
+                .. categories.SelectMany(category => SectionRows(category.Name, byName.Where(entry => entry.Category == category.Name).ToList())),
                 // Einträge mit Kategorie stehen schon in ihrem eigenen Bereich.
-                new("Spiele", byName.Where(entry => entry.IsGame && entry.Category is null).ToList()),
-                new("Programme", byName.Where(entry => !entry.IsGame && entry.Category is null).ToList())
-            ],
-            "recent" => [new("", recent.Take(RecentCount).ToList())],
-            "playtime" =>
-            [
-                PlaytimeSection("Diese Woche", weekPlaytime),
-                PlaytimeSection("Dieser Monat", monthPlaytime),
-                PlaytimeSection("Insgesamt", matches.ToDictionary(entry => entry.Id, entry => entry.Playtime!.Value))
-            ],
-            _ => [new("", sorted.ToList())]
-        };
+                .. SectionRows("Spiele", byName.Where(entry => entry.IsGame && entry.Category is null).ToList()),
+                .. SectionRows("Programme", byName.Where(entry => !entry.IsGame && entry.Category is null).ToList())
+            ]
+            : filter switch
+            {
+                "playtime" when query.Length == 0 =>
+                [
+                    .. PlaytimeRows("Diese Woche", weekPlaytime),
+                    .. PlaytimeRows("Dieser Monat", monthPlaytime),
+                    .. PlaytimeRows("Insgesamt", byName.ToDictionary(entry => entry.Id, entry => entry.Playtime!.Value))
+                ],
+                "recent" when query.Length == 0 => [.. SectionRows("", recent.Take(RecentCount).ToList())],
+                _ => [.. SectionRows("", sorted.ToList())]
+            };
 
-        // Titel mit der Summe des Zeitraums; Kacheln darunter nach ihrem Anteil sortiert.
-        Section PlaytimeSection(string title, Dictionary<string, TimeSpan> times)
+        // Rangliste eines Zeitraums, daneben seine Summe.
+        IEnumerable<object> PlaytimeRows(string title, Dictionary<string, TimeSpan> times)
         {
-            var played = matches.Where(entry => times.ContainsKey(entry.Id)).OrderByDescending(entry => times[entry.Id]).ToList();
-            var total = played.Aggregate(TimeSpan.Zero, (sum, entry) => sum + times[entry.Id]);
-            return new($"{title}  ·  {LibraryEntry.FormatPlaytime(total)}", played, times);
-        }
-        sections.RemoveAll(section => section.Items.Count == 0);
-        visible = sections.SelectMany(section => section.Items).ToList();
-        Sections.ItemsSource = sections;
+            var played = byName.Where(entry => times.ContainsKey(entry.Id)).OrderByDescending(entry => times[entry.Id]).ToList();
+            if (played.Count == 0)
+            {
+                return [];
+            }
 
-        // Das Banner ersetzt auf der Startseite die Überschrift.
-        PageHeader.Visibility = Hero.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            var total = played.Aggregate(TimeSpan.Zero, (sum, entry) => sum + times[entry.Id]);
+            var most = times[played[0].Id];
+            return played
+                .Select((entry, index) => (object)new PlayRow(entry, index + 1, times[entry.Id], times[entry.Id] / most))
+                .Prepend(new HeaderRow(title, LibraryEntry.FormatPlaytime(total)));
+        }
+
+        visible = content.SelectMany(row => row switch
+        {
+            TileRow tiles => tiles.Items,
+            PlayRow play => [play.Entry],
+            _ => Enumerable.Empty<LibraryEntry>()
+        }).ToList();
+        if (categories.Count > 0 && query.Length == 0 && filter is not ("favorites" or "recent" or "playtime"))
+        {
+            content.Insert(0, CategoryNav);
+        }
+
+        // Die Startbühne ersetzt auf der Startseite die Überschrift.
+        content.Insert(0, isHome && featured is not null ? Hero : PageHeader);
+        ShowRows(content);
+
         PageTitle.Text = query.Length > 0 ? "Suchergebnisse" : filter switch
         {
             "favorites" => "Favoriten",
@@ -400,39 +406,31 @@ public partial class MainWindow : Window
             "games" => "Spiele",
             "apps" => "Programme",
             _ when SelectedCategory is { } category => category,
-            _ => DateTime.Now.Hour switch
-            {
-                >= 5 and < 11 => "Guten Morgen",
-                >= 11 and < 18 => "Guten Tag",
-                >= 18 and < 23 => "Guten Abend",
-                _ => "Hallo, Nachteule"
-            }
+            _ => "Deine Sammlung"
         };
         PageSubtitle.Text = isHome
             ? $"{pool.Count(entry => entry.IsGame)} Spiele · {pool.Count(entry => !entry.IsGame)} Programme"
-            : matches.Count == 1 ? "1 Eintrag" : $"{matches.Count} Einträge";
-        // Auf „Zuletzt gestartet“ und „Spielzeit“ ergibt sich die Reihenfolge aus der Seite selbst.
-        SortBox.Visibility = filter is "recent" or "playtime" ? Visibility.Collapsed : Visibility.Visible;
+            : byName.Count == 1 ? "1 Eintrag" : $"{byName.Count} Einträge";
+        FilterPanel.Visibility = isHome ? Visibility.Collapsed : Visibility.Visible;
+        // In der Suche und auf „Zuletzt gestartet“ und „Spielzeit“ ergibt sich die Reihenfolge von selbst.
+        SortBox.Visibility = query.Length > 0 || filter is "recent" or "playtime" ? Visibility.Collapsed : Visibility.Visible;
 
-        EmptyState.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyState.Visibility = visible.Count == 0 && (!isHome || featured is null) && Rows.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         EmptyActions.Visibility = pool.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         (EmptyGlyph.Text, EmptyTitle.Text, EmptyText.Text) = (query.Length > 0, filter) switch
         {
-            (true, _) => ("", "Keine Treffer", $"Nichts passt zu „{query}“."),
-            (_, "favorites") => ("", "Noch keine Favoriten", "Rechtsklick auf eine Kachel und „Zu Favoriten hinzufügen“."),
-            (_, "recent") => ("", "Noch nichts gestartet", "Alles, was du hier startest, taucht in dieser Liste auf."),
-            (_, "playtime") => ("", "Noch keine Spielzeit", "Die Spielzeit kommt aus YFTimeTracker. Ist er installiert, erscheint sie nach dem ersten Spielen hier."),
-            _ when sourceFilter != AllSources => ("", "Keine Treffer", $"Hier gibt es nichts von {sourceFilter}."),
-            _ => ("", "Noch nichts hier", "Programme oder Desktop-Verknüpfungen einfach ins Fenster ziehen.")
+            (true, _) => ("\uE721", "Keine Treffer", $"Nichts passt zu „{query}“."),
+            (_, "favorites") => ("\uE734", "Noch keine Favoriten", "Rechtsklick auf eine Kachel und „Zu Favoriten hinzufügen“."),
+            (_, "recent") => ("\uE81C", "Noch nichts gestartet", "Alles, was du hier startest, taucht in dieser Liste auf."),
+            (_, "playtime") => ("\uE916", "Noch keine Spielzeit", "Die Spielzeit kommt aus YFTimeTracker. Ist er installiert, erscheint sie nach dem ersten Spielen hier."),
+            _ when sourceFilter != AllSources && !isHome => ("\uE71C", "Keine Treffer", $"Hier gibt es nichts von {sourceFilter}."),
+            _ => ("\uE710", "Noch nichts hier", "Hol dir Programme aus dem Startmenü oder zieh Verknüpfungen einfach ins Fenster.")
         };
-
-        foreach (var entry in visible.Where(entry => entry.Icon is null).Distinct())
-        {
-            _ = LoadIconAsync(entry);
-        }
     }
 
-    private void UpdateHero(List<LibraryEntry> pool, bool show)
+    private (string Id, string? Art, string? Logo)? shownHero;
+
+    private void UpdateHero(List<LibraryEntry> pool)
     {
         var games = pool.Where(entry => entry.IsGame).ToList();
         var withArt = games.Where(entry => entry.HeroPath is not null).ToList();
@@ -441,33 +439,59 @@ public partial class MainWindow : Window
             ?? pool.Where(entry => entry.LastLaunched is not null).MaxBy(entry => entry.LastLaunched)
             ?? pool.FirstOrDefault(entry => entry.Favorite)
             ?? (daily.Count > 0 ? daily[DateTime.Today.DayOfYear % daily.Count] : null);
-
-        Hero.Visibility = show && featured is not null ? Visibility.Visible : Visibility.Collapsed;
         if (featured is null)
         {
+            Accents.Apply(settings.Accent, null);
             return;
         }
 
         Hero.DataContext = featured;
-        if (featured.Icon is null)
+        HeroLabel.Text = featured.IsRunning ? "Läuft gerade"
+            : featured.LastLaunched is { } launched ? $"Zuletzt gestartet, {Ago(launched)}"
+            : featured.Favorite ? "Aus deinen Favoriten" : "Tipp des Tages";
+        HeroPlayText.Text = featured.IsGame ? "Spielen" : "Öffnen";
+        HeroFavoriteGlyph.Text = featured.Favorite ? "\uE735" : "\uE734";
+        HeroFavoriteGlyph.Foreground = (Brush)FindResource(featured.Favorite ? "StarBrush" : "TextBrush");
+        HeroFavoriteButton.ToolTip = featured.Favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen";
+        _ = LoadHeroArtAsync(featured);
+    }
+
+    private async Task LoadHeroArtAsync(LibraryEntry entry)
+    {
+        var hero = (entry.Id, Art: entry.CustomCoverPath ?? entry.HeroPath, Logo: entry.LogoPath);
+        if (shownHero == hero)
         {
-            _ = LoadIconAsync(featured);
+            return;
         }
 
-        // Volle Auflösung (0): im Vollbild füllt das Banner die ganze Bildschirmbreite.
-        HeroImage.Source = featured.Cover ?? ImageCache.Load(featured.HeroPath, 0);
-        Ambient.Source = ImageCache.Load(featured.CustomCoverPath ?? featured.HeroPath, ImageCache.GlowWidth) ?? featured.IconWash;
-        HeroLogo.Source = ImageCache.Load(featured.LogoPath);
-        HeroLogo.Visibility = HeroLogo.Source is null ? Visibility.Collapsed : Visibility.Visible;
-        HeroTitle.Visibility = HeroLogo.Source is null ? Visibility.Visible : Visibility.Collapsed;
-        HeroDot.Fill = (Brush)FindResource(featured.IsRunning ? "RunningBrush" : "BrandBrush");
-        HeroLabel.Text = featured.IsRunning ? "LÄUFT GERADE"
-            : featured.LastLaunched is { } launched ? $"WEITERMACHEN  ·  {Ago(launched)}"
-            : featured.Favorite ? "AUS DEINEN FAVORITEN" : "TIPP DES TAGES";
-        HeroPlayText.Text = featured.IsGame ? "Spielen" : "Öffnen";
-        HeroFavoriteGlyph.Text = featured.Favorite ? "" : "";
-        HeroFavoriteButton.ToolTip = featured.Favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen";
+        shownHero = hero;
+        // Bis die Bilder da sind, steht die Bühne in der Farbe des Symbols; der Name bleibt weg, wenn ein Schriftzug kommt.
+        HeroImage.ImageSource = null;
+        HeroLogo.Source = null;
+        HeroShade.Visibility = hero.Art is null ? Visibility.Collapsed : Visibility.Visible;
+        HeroIcon.Visibility = hero.Art is null ? Visibility.Visible : Visibility.Collapsed;
+        HeroTitle.Visibility = hero.Logo is null ? Visibility.Visible : Visibility.Collapsed;
+
+        var loadingLogo = ImageCache.LoadAsync(hero.Logo, 800);
+        var art = await ImageCache.LoadAsync(hero.Art, 1920);
+        var logo = await loadingLogo;
+        await entry.EnsureIconAsync();
+        if (shownHero != hero)
+        {
+            // Inzwischen steht etwas anderes auf der Bühne.
+            return;
+        }
+
+        HeroImage.ImageSource = art;
+        HeroLogo.Source = logo;
+        HeroLogo.Visibility = logo is null ? Visibility.Collapsed : Visibility.Visible;
+        HeroTitle.Visibility = logo is null ? Visibility.Visible : Visibility.Collapsed;
+        HeroIcon.Visibility = art is null ? Visibility.Visible : Visibility.Collapsed;
+        coverColor = art is BitmapSource picture ? LibraryEntry.DominantColor(picture) : entry.IconColor;
+        Accents.Apply(settings.Accent, coverColor);
     }
+
+    private Color? coverColor;
 
     private static string Ago(DateTime time) => (DateTime.Now - time) switch
     {
@@ -477,31 +501,6 @@ public partial class MainWindow : Window
         { TotalDays: < 2 } => "gestern",
         var span => $"vor {(int)span.TotalDays} Tagen"
     };
-
-    /// <summary>Das Banner füllt gut zwei Drittel der Höhe, darunter schaut noch die erste Kachelreihe hervor.</summary>
-    private void OnContentSizeChanged(object sender, SizeChangedEventArgs e) =>
-        Hero.Height = Math.Clamp(Math.Min(e.NewSize.Width * 0.6, e.NewSize.Height * 0.68), 340, 960);
-
-    /// <summary>Banner bleibt beim Scrollen leicht zurück (Tiefe); was unter die Titelleiste läuft, wird abgedunkelt.</summary>
-    private void OnContentScrolled(object sender, ScrollChangedEventArgs e)
-    {
-        HeroParallax.Y = e.VerticalOffset * 0.35;
-        TitleScrim.Opacity = 0.6 + 0.4 * Math.Min(1, e.VerticalOffset / 160);
-    }
-
-    /// <summary>Bild und Schrift gleiten gegenläufig zur Maus: wirkt wie zwei Ebenen hintereinander.</summary>
-    private void OnHeroMouseMove(object sender, MouseEventArgs e)
-    {
-        if (!motion)
-        {
-            return;
-        }
-
-        var offset = e.GetPosition(Hero).X / Hero.ActualWidth - 0.5;
-        var glide = TimeSpan.FromMilliseconds(400);
-        HeroParallax.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(offset * -28, glide));
-        HeroContentShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(offset * 10, glide));
-    }
 
     private void OnHeroPlayClick(object sender, RoutedEventArgs e)
     {
@@ -515,20 +514,42 @@ public partial class MainWindow : Window
     {
         if (featured is not null)
         {
-            featured.Favorite = !featured.Favorite;
-            SaveAndRefresh();
+            ToggleFavorite(featured);
         }
     }
 
-    private static async Task LoadIconAsync(LibraryEntry entry) => entry.Icon = await IconLoader.LoadAsync(entry.IconSource);
+    private void OnHeroDetailsClick(object sender, RoutedEventArgs e)
+    {
+        if (featured is not null)
+        {
+            ShowDetails(featured);
+        }
+    }
+
+    private void ToggleFavorite(LibraryEntry entry)
+    {
+        entry.Favorite = !entry.Favorite;
+        SaveAndRefresh();
+    }
 
     private void SaveAndRefresh()
     {
         Library.Save(library);
         Refresh();
+        // Name, Cover, Favorit usw. melden sich nicht einzeln; das hier erreicht nur Kacheln, die gerade zu sehen sind.
+        foreach (var entry in library)
+        {
+            entry.Notify();
+        }
+
+        if (DetailsEntry is { } shown)
+        {
+            ShowDetailsFavorite(shown);
+        }
     }
 
-    private async void Launch(LibraryEntry entry)
+    /// <param name="quietly">Aus Schnellstarter oder Infobereich: ohne Startsequenz, das Fenster bleibt, wie es ist.</param>
+    private async void Launch(LibraryEntry entry, bool quietly = false)
     {
         // Doppelklick oder A-Taste während der Startsequenz: nicht ein zweites Mal starten.
         if (LaunchOverlay.Visibility == Visibility.Visible)
@@ -539,7 +560,7 @@ public partial class MainWindow : Window
         try
         {
             Library.Launch(entry.LaunchTarget);
-            if (padConnected)
+            if (padConnected && !quietly)
             {
                 _ = XInput.RumbleAsync(TimeSpan.FromMilliseconds(250));
             }
@@ -549,16 +570,24 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            if (quietly)
+            {
+                BringToFront();
+            }
+
             ShowDialogCard($"„{entry.DisplayName}“ konnte nicht gestartet werden", exception.Message);
             return;
         }
 
-        await PlayLaunchSplashAsync(entry);
-        WindowState = WindowState.Minimized;
-        LaunchOverlay.Visibility = Visibility.Collapsed;
+        if (!quietly)
+        {
+            await PlayLaunchSplashAsync(entry);
+            WindowState = WindowState.Minimized;
+            LaunchOverlay.Visibility = Visibility.Collapsed;
+        }
     }
 
-    /// <summary>Das Spiel startet schon im Hintergrund; so lange überbrückt die Sequenz die Wartezeit.</summary>
+    /// <summary>Das Programm startet schon im Hintergrund; so lange überbrückt die Sequenz die Wartezeit.</summary>
     private async Task PlayLaunchSplashAsync(LibraryEntry entry)
     {
         if (!motion)
@@ -567,12 +596,12 @@ public partial class MainWindow : Window
         }
 
         LaunchOverlay.DataContext = entry;
-        LaunchArt.Source = entry.Cover ?? ImageCache.Load(entry.HeroPath, 0);
-        LaunchLogo.Source = ImageCache.Load(entry.LogoPath);
-        LaunchFallback.Visibility = LaunchLogo.Source is null ? Visibility.Visible : Visibility.Collapsed;
         LaunchOverlay.Visibility = Visibility.Visible;
-        ((Storyboard)FindResource("LaunchSplash")).Begin(this);
-        await Task.Delay(1200);
+        FadeIn(LaunchOverlay);
+        var zoom = new DoubleAnimation(0.92, 1, TimeSpan.FromMilliseconds(500)) { EasingFunction = (IEasingFunction)FindResource("EaseOut") };
+        LaunchScale.BeginAnimation(ScaleTransform.ScaleXProperty, zoom);
+        LaunchScale.BeginAnimation(ScaleTransform.ScaleYProperty, zoom);
+        await Task.Delay(900);
     }
 
     private void AddFiles(IEnumerable<string> paths)
@@ -589,14 +618,24 @@ public partial class MainWindow : Window
 
     private void OnActivated(object? sender, EventArgs e)
     {
-        if (dialogFrame is null)
+        if (!OverlayOpen)
         {
             SearchBox.Focus();
         }
         _ = UpdateRunningAsync();
     }
 
-    private void OnSearchChanged(object sender, TextChangedEventArgs e) => Refresh();
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        // Suchen auf „Store“ oder „Einstellungen“ führt zurück in die Bibliothek.
+        if (Rows.Visibility != Visibility.Visible && SearchBox.Text.Length > 0)
+        {
+            HomeNav.IsChecked = true;
+        }
+
+        Refresh();
+        Scroller?.ScrollToTop();
+    }
 
     private void OnSearchKeyDown(object sender, KeyEventArgs e)
     {
@@ -617,14 +656,34 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Der Store ist eine eigene Seite (MainWindow.Store.cs); die Bibliothek mit ihrem Filter bleibt dahinter stehen.
-        // Vor dem Laden (Startseite wird beim Aufbau angehakt) gibt es den Store-Bereich noch nicht.
+        // Store und Einstellungen sind eigene Seiten; die Bibliothek mit ihrem Filter bleibt dahinter stehen.
+        // Vor dem Laden (die Startseite wird beim Aufbau angehakt) gibt es diese Bereiche noch nicht.
         if (IsLoaded)
         {
+            // Kategorien liegen in der Liste und können gerade außer Sicht sein; dann erreicht sie die Gruppe der Schaltflächen nicht.
+            foreach (var other in NavItems().Where(item => item != sender))
+            {
+                other.IsChecked = false;
+            }
+
             ShowStore(tag == "store");
+            SettingsHost.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
+            var returning = Rows.Visibility != Visibility.Visible;
+            Rows.Visibility = tag is "store" or "settings" ? Visibility.Collapsed : Visibility.Visible;
+            if (Rows.Visibility != Visibility.Visible)
+            {
+                EmptyState.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            if (returning && tag == filter)
+            {
+                Refresh();
+            }
         }
+
         // Beim Neuaufbau der Kategorieliste wird der gewählte Eintrag erneut angehakt; dann nichts tun.
-        if (tag == "store" || tag == filter)
+        if (tag == filter)
         {
             return;
         }
@@ -634,89 +693,6 @@ public partial class MainWindow : Window
         {
             Refresh();
             ShowPage();
-        }
-    }
-
-    /// <summary>Neue Seite oben beginnen und einblenden; nur Banner und die ersten Kachelreihen schweben einzeln ein, das bleibt auch bei großen Bibliotheken flüssig.</summary>
-    private void ShowPage()
-    {
-        ContentScroll.ScrollToTop();
-        var duration = TimeSpan.FromMilliseconds(220);
-        var ease = (IEasingFunction)FindResource("EaseOut");
-        ContentHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
-        ContentShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14, 0, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
-
-        // Die Kacheln entstehen erst beim Layout der neuen Liste.
-        UpdateLayout();
-        var tiles = FindDescendants<Button>(Sections).Where(IsTile).Take(homeColumns * 2);
-        var index = 0;
-        foreach (var element in HeroContent.Children.Cast<UIElement>().Where(row => row.IsVisible).Concat(tiles))
-        {
-            Reveal(element, TimeSpan.FromMilliseconds(30 * index++));
-        }
-    }
-
-    /// <summary>Lässt ein Element nach <paramref name="delay"/> von unten einschweben.</summary>
-    private void Reveal(UIElement element, TimeSpan delay)
-    {
-        if (!motion)
-        {
-            return;
-        }
-
-        var ease = (IEasingFunction)FindResource("EaseOut");
-        var shift = new TranslateTransform();
-        element.RenderTransform = shift;
-        // Basiswert statt 1: ausgeblendete Kacheln bleiben halbtransparent.
-        element.BeginAnimation(OpacityProperty, Track(0, (double)element.GetAnimationBaseValue(OpacityProperty)));
-        shift.BeginAnimation(TranslateTransform.YProperty, Track(26, 0));
-
-        // Keyframes statt BeginTime: so ist das Element auch während der Wartezeit schon unsichtbar.
-        DoubleAnimationUsingKeyFrames Track(double from, double to) => new()
-        {
-            FillBehavior = FillBehavior.Stop,
-            KeyFrames =
-            {
-                new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)),
-                new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(delay)),
-                new EasingDoubleKeyFrame(to, KeyTime.FromTimeSpan(delay + TimeSpan.FromMilliseconds(380)), ease)
-            }
-        };
-    }
-
-    // Muss zum rechten Kachelrand im TileButton-Stil und zum negativen Rand der Kachelliste passen.
-    private const double TileGap = 20;
-    private const double TileMinWidth = 200;
-    private const double WideTileMinWidth = 260;
-    private const double WideLayoutWidth = 1700;
-
-    /// <summary>So viele Spalten wie mit Mindestbreite passen, Rest auf die Kacheln verteilt: jede Zeile schließt bündig ab.</summary>
-    private void OnSectionsSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        var available = e.NewSize.Width + TileGap;
-        var minWidth = e.NewSize.Width >= WideLayoutWidth ? WideTileMinWidth : TileMinWidth;
-        var columns = Math.Max(1, (int)(available / (minWidth + TileGap)));
-        if (columns != homeColumns)
-        {
-            homeColumns = columns;
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, Refresh);
-        }
-
-        var width = Math.Floor(available / columns - TileGap);
-        if (Resources["TileWidth"] is double current && current == width)
-        {
-            return;
-        }
-
-        Resources["TileWidth"] = width;
-        Resources["TileArtHeight"] = Math.Round(width * 9 / 16);
-    }
-
-    private void OnShowHiddenChanged(object sender, RoutedEventArgs e)
-    {
-        if (IsLoaded)
-        {
-            Refresh();
         }
     }
 
@@ -742,11 +718,10 @@ public partial class MainWindow : Window
             dissolve.Click += (_, _) => DissolveCategory(category);
             var button = new RadioButton
             {
-                Style = (Style)FindResource("NavItem"),
+                Style = (Style)FindResource("Chip"),
                 GroupName = "Nav",
                 Tag = CategoryPrefix + category.Name,
-                Content = category,
-                ContentTemplate = (DataTemplate)FindResource("CategoryNavContent"),
+                Content = $"{category.Name}  {category.Count}",
                 ContextMenu = new ContextMenu { Items = { rename, dissolve } }
             };
             System.Windows.Automation.AutomationProperties.SetName(button, category.Name);
@@ -786,33 +761,17 @@ public partial class MainWindow : Window
         SaveAndRefresh();
     }
 
-    private void OnAutostartChanged(object sender, RoutedEventArgs e)
-    {
-        FullscreenAtLogonBox.IsEnabled = AutostartBox.IsChecked;
-        // Feuert auch beim Setzen des Startzustands; ein Entwickler-Build würde sonst seinen Pfad eintragen.
-        if (IsLoaded)
-        {
-            Autostart.Set(AutostartBox.IsChecked == true);
-        }
-    }
-
-    private void OnStartModeClick(object sender, RoutedEventArgs e)
-    {
-        settings.StartFullscreen = StartFullscreenBox.IsChecked;
-        settings.FullscreenAtLogon = FullscreenAtLogonBox.IsChecked;
-        settings.Save();
-    }
-
     private async void OnRescanClick(object sender, RoutedEventArgs e) => await RescanAsync();
 
-    private void OnSettingsClick(object sender, RoutedEventArgs e)
-    {
-        SettingsButton.ContextMenu.PlacementTarget = SettingsButton;
-        SettingsButton.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
-        SettingsButton.ContextMenu.IsOpen = true;
-    }
+    private void OnTileClick(object sender, RoutedEventArgs e) => Launch(EntryOf(sender)!);
 
-    private void OnTileClick(object sender, RoutedEventArgs e) => Launch((LibraryEntry)((Button)sender).DataContext);
+    private void OnTileMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Middle)
+        {
+            ShowDetails(EntryOf(sender)!);
+        }
+    }
 
     private void OnSortChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -900,6 +859,14 @@ public partial class MainWindow : Window
         await RescanAsync();
     }
 
+    private void OnAddMenuClick(object sender, RoutedEventArgs e)
+    {
+        AddButton.ContextMenu.PlacementTarget = AddButton;
+        AddButton.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        AddButton.ContextMenu.VerticalOffset = 6;
+        AddButton.ContextMenu.IsOpen = true;
+    }
+
     private void OnAddClick(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog
@@ -949,19 +916,4 @@ public partial class MainWindow : Window
             AddFiles(paths);
         }
     }
-}
-
-/// <summary>
-/// Untertitel einer Kachel: mit der Spielzeit des Bereichs, falls er eine hat (Seite „Spielzeit“), sonst der normale.
-/// Werte: Eintrag, sein Untertitel (nur damit die Anzeige Änderungen folgt), Zeiten des Bereichs.
-/// </summary>
-public sealed class PeriodSubtitleConverter : System.Windows.Data.IMultiValueConverter
-{
-    public object? Convert(object?[] values, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
-        values is [LibraryEntry entry, _, IReadOnlyDictionary<string, TimeSpan> times, ..] && times.TryGetValue(entry.Id, out var time)
-            ? $"{entry.SourceName} · {LibraryEntry.FormatPlaytime(time)}"
-            : values.ElementAtOrDefault(1) as string;
-
-    public object?[] ConvertBack(object? value, Type[] targetTypes, object? parameter, System.Globalization.CultureInfo culture) =>
-        throw new NotSupportedException();
 }

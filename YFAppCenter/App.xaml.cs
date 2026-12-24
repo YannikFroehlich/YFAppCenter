@@ -13,13 +13,13 @@ public partial class App : Application
         e.Handled = true;
         if (MainWindow is { IsLoaded: true } window)
         {
-            MessageBox.Show(window, $"Das hat leider nicht geklappt.\n\n{e.Exception.Message}",
+            MessageBox.Show(window, $"Das hat leider nicht geklappt.\n\n{e.Exception.GetBaseException().Message}",
                 window.Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         // Fehler beim Start: ohne Fenster gibt es nichts weiterzumachen.
-        MessageBox.Show($"YF AppCenter konnte nicht gestartet werden.\n\n{e.Exception.Message}",
+        MessageBox.Show($"YF AppCenter konnte nicht gestartet werden.\n\n{e.Exception.GetBaseException().Message}",
             "YF AppCenter", MessageBoxButton.OK, MessageBoxImage.Error);
         Shutdown(1);
     }

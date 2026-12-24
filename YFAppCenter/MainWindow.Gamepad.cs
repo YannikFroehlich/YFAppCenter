@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -51,7 +51,7 @@ public partial class MainWindow
 
     private void HandlePadAction(PadAction action)
     {
-        if (dialogFrame is not null && action is PadAction.Favorite or PadAction.Menu or PadAction.PreviousSection or PadAction.NextSection)
+        if ((dialogFrame is not null || PickerHost.Visibility == Visibility.Visible) && action is PadAction.Favorite or PadAction.Menu or PadAction.PreviousSection or PadAction.NextSection)
         {
             return;
         }
@@ -85,19 +85,19 @@ public partial class MainWindow
                 break;
 
             case PadAction.Back:
-                if (dialogFrame is not null)
-                {
-                    CloseDialog(false);
-                }
-                else if (openMenu is not null)
+                if (openMenu is not null)
                 {
                     openMenu.IsOpen = false;
+                }
+                else if (OverlayOpen)
+                {
+                    CloseOverlay();
                 }
                 else if (SearchBox.Text.Length > 0)
                 {
                     SearchBox.Clear();
                 }
-                else if (filter != "all")
+                else if (HomeNav.IsChecked != true)
                 {
                     HomeNav.IsChecked = true;
                 }
@@ -108,28 +108,24 @@ public partial class MainWindow
 
                 break;
 
-            case PadAction.Favorite when focused is Button { DataContext: LibraryEntry entry } && IsTile(focused):
-                entry.Favorite = !entry.Favorite;
-                SaveAndRefresh();
+            case PadAction.Favorite when EntryOf(focused) is { } entry:
+                ToggleFavorite(entry);
                 break;
 
-            case PadAction.Menu when focused is Button tile && IsTile(tile):
-                FillTileMenu(tile);
-                tile.ContextMenu!.PlacementTarget = tile;
-                tile.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-                tile.ContextMenu.IsOpen = true;
-                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,
-                    () => (tile.ContextMenu.Items.OfType<MenuItem>().FirstOrDefault())?.Focus());
+            case PadAction.Menu when EntryOf(focused) is not null:
+                OpenTileMenu((Button)focused!);
                 break;
 
-            case PadAction.PreviousSection or PadAction.NextSection:
+            case PadAction.PreviousSection or PadAction.NextSection when !OverlayOpen:
                 var navItems = NavItems().ToList();
                 var current = navItems.FindIndex(item => item.IsChecked == true);
                 var next = current + (action == PadAction.NextSection ? 1 : -1);
                 if (next >= 0 && next < navItems.Count)
                 {
+                    var tag = navItems[next].Tag;
                     navItems[next].IsChecked = true;
-                    navItems[next].Focus();
+                    // Kategorien entstehen beim Wechsel neu, daher über den Bereich statt über das alte Element.
+                    NavItems().FirstOrDefault(item => Equals(item.Tag, tag))?.Focus();
                 }
 
                 break;
@@ -160,22 +156,7 @@ public partial class MainWindow
         }
     }
 
-    private IEnumerable<RadioButton> NavItems() => FindDescendants<RadioButton>(HomeNav.Parent);
-
-    private bool IsTile(FrameworkElement element) => element.Style == FindResource("TileButton");
-
-    /// <summary>Setzt den Fokus auf die Kachel eines Eintrags, etwa nachdem die Ansicht neu aufgebaut wurde.</summary>
-    private void FocusTile(LibraryEntry? entry)
-    {
-        if (entry is null)
-        {
-            return;
-        }
-
-        var tile = FindDescendants<Button>(Sections).FirstOrDefault(button => button.DataContext == entry && IsTile(button));
-        tile?.Focus();
-        tile?.BringIntoView();
-    }
+    private IEnumerable<RadioButton> NavItems() => MainNav.Children.Cast<RadioButton>().Concat(CategoryNav.Children.Cast<RadioButton>()).Append(SettingsNav);
 
     private static T? FindAncestor<T>(DependencyObject element) where T : DependencyObject
     {

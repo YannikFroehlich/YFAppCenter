@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -22,9 +22,20 @@ public partial class MainWindow
         FillTileMenu(tile);
     }
 
+    /// <summary>Öffnet das Menü per Controller oder Knopf unter dem Element und wählt den ersten Punkt.</summary>
+    private void OpenTileMenu(Button tile)
+    {
+        FillTileMenu(tile);
+        tile.ContextMenu!.PlacementTarget = tile;
+        tile.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        tile.ContextMenu.IsOpen = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,
+            () => tile.ContextMenu.Items.OfType<MenuItem>().FirstOrDefault()?.Focus());
+    }
+
     private void FillTileMenu(Button tile)
     {
-        var entry = (LibraryEntry)tile.DataContext;
+        var entry = EntryOf(tile)!;
         var menu = tile.ContextMenu!;
         menu.Items.Clear();
 
@@ -36,16 +47,17 @@ public partial class MainWindow
         }
 
         Add("Starten", () => Launch(entry));
+        if (DetailsEntry is null)
+        {
+            Add("Details", () => ShowDetails(entry));
+        }
+
         if (entry.IsRunning)
         {
             Add("Beenden …", async () => await StopAsync(entry));
         }
 
-        Add(entry.Favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen", () =>
-        {
-            entry.Favorite = !entry.Favorite;
-            SaveAndRefresh();
-        });
+        Add(entry.Favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen", () => ToggleFavorite(entry));
         if (entry.LastLaunched is not null)
         {
             Add("Aus „Zuletzt“ entfernen", () =>
@@ -117,6 +129,11 @@ public partial class MainWindow
         {
             Add("Entfernen", () =>
             {
+                if (DetailsEntry is not null)
+                {
+                    CloseDetails();
+                }
+
                 library.Remove(entry);
                 SaveAndRefresh();
                 Library.DeleteImportedFiles(entry);
@@ -192,7 +209,7 @@ public partial class MainWindow
             return;
         }
 
-        if (ImageCache.Load(dialog.FileName) is null)
+        if (ImageCache.Decode(dialog.FileName, 64) is null)
         {
             ShowDialogCard("Dieses Bild kann nicht geöffnet werden", "");
             return;
@@ -223,7 +240,7 @@ public partial class MainWindow
 
         Library.DeleteImportedFile(entry.CustomTarget);
         (entry.CustomTarget, entry.CustomIconPath) = Library.ImportFile(dialog.FileName);
-        entry.Icon = null;
+        entry.ResetIcon();
         SaveAndRefresh();
     }
 }
