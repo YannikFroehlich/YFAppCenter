@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace YFAppCenter.Tests;
@@ -190,6 +190,7 @@ public sealed class LibraryTests
             Assert.AreEqual(TimeSpan.FromMinutes(2), lastHour["Epic:abc"]);
             var lastThreeHours = PlaytimeReader.Read(database, now, now.AddMinutes(-180));
             Assert.AreEqual(TimeSpan.FromMinutes(10 + 10), lastThreeHours["Steam:570"], "Ältere Sitzung nur ab Beginn des Zeitraums.");
+            CollectionAssert.AreEqual(new[] { TimeSpan.Zero, TimeSpan.FromMinutes(40) }, PlaytimeReader.ReadDays(database, "Steam:570", now, 2), "Gestern nichts, heute beide Sitzungen.");
         }
         finally
         {
@@ -281,7 +282,7 @@ public sealed class LibraryTests
     }
 
     [TestMethod]
-    public void Halo_takes_the_vivid_icon_color_and_fades_to_transparent_edges()
+    public void DominantColor_takes_the_vivid_icon_color_over_gray()
     {
         // Rotes Feld mit breitem grauem Rahmen auf durchsichtigem Grund: Rot soll sich gegen das Grau durchsetzen.
         const int size = 32;
@@ -298,14 +299,70 @@ public sealed class LibraryTests
         }
 
         var icon = System.Windows.Media.Imaging.BitmapSource.Create(size, size, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, size * 4);
-        var halo = LibraryEntry.Halo(icon);
+        var color = LibraryEntry.DominantColor(icon);
 
-        var result = new byte[halo.PixelWidth * halo.PixelHeight * 4];
-        halo.CopyPixels(result, halo.PixelWidth * 4, 0);
-        var center = (halo.PixelHeight / 2 * halo.PixelWidth + halo.PixelWidth / 2) * 4;
-        Assert.AreEqual(255, result[center + 3], "Mitte voll deckend.");
-        Assert.IsTrue(result[center + 2] > 200 && result[center + 1] < 60 && result[center] < 60, "Mitte in der kräftigen Farbe (Rot).");
-        Assert.AreEqual(0, result[3], "Ecke durchsichtig.");
-        Assert.AreEqual(0, result[(halo.PixelWidth / 2) * 4 + 3], "Rand oben durchsichtig.");
+        Assert.IsTrue(color.R > 150 && color.G < 60 && color.B < 60, $"Kräftige Farbe (Rot), nicht {color}.");
+    }
+
+    [TestMethod]
+    public void AppSearch_finds_prefixes_initials_and_typos_and_ranks_better_matches_first()
+    {
+        Assert.IsNotNull(AppSearch.Score("Grand Theft Auto V", "gta"), "Anfangsbuchstaben.");
+        Assert.IsNotNull(AppSearch.Score("Counter-Strike 2", "cs2"));
+        Assert.IsNotNull(AppSearch.Score("Pokémon Café", "pokemon cafe"), "Ohne Akzente.");
+        Assert.IsNotNull(AppSearch.Score("Cyberpunk 2077", "cyberpnuk"), "Vertauschte Buchstaben.");
+        Assert.IsNotNull(AppSearch.Score("The Witcher 3", "witch 3"));
+        Assert.IsNotNull(AppSearch.Score("EA SPORTS FC™ 26", "fc 26"));
+        Assert.IsNull(AppSearch.Score("Blender", "steam"));
+        Assert.IsNull(AppSearch.Score("Rust", "dust"), "Kurze Wörter ohne Tippfehler-Toleranz.");
+        Assert.IsTrue(AppSearch.Score("Steam", "ste") > AppSearch.Score("Big Steam", "ste"));
+        Assert.IsTrue(AppSearch.Score("Big Steam", "ste") > AppSearch.Score("Oyster", "ste"));
+        Assert.AreEqual(0, AppSearch.Score("Blender", "  "), "Leere Suche passt immer.");
+    }
+
+    [TestMethod]
+    public void Accent_colors_are_bright_enough_for_dark_text()
+    {
+        var colors = Accents.Fixed.Values.Concat(new[]
+        {
+            System.Windows.Media.Color.FromRgb(0, 0, 90), System.Windows.Media.Color.FromRgb(60, 0, 0), System.Windows.Media.Color.FromRgb(20, 20, 20)
+        }.Select(Accents.Readable));
+        foreach (var color in colors)
+        {
+            // Kontrast zu OnAccentBrush (#101114), Leuchtdichte rund 0,006.
+            Assert.IsTrue((Accents.Luminance(color.R, color.G, color.B) + 0.05) / 0.056 >= 4.5, color.ToString());
+        }
+    }
+
+    [TestMethod]
+    public void StartMenu_skips_known_names_uninstallers_and_duplicates()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            foreach (var file in new[] { "Blender.lnk", @"Sub\blender.lnk", @"Sub\Uninstall Blender.lnk", "Steam.lnk", "Audacity.lnk", "notes.txt" })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, file))!);
+                File.WriteAllText(Path.Combine(root, file), "");
+            }
+
+            var found = StartMenu.Find([root, Path.Combine(root, "fehlt")], ["steam"]);
+
+            CollectionAssert.AreEqual(new[] { "audacity", "blender" }, found.Select(path => Path.GetFileNameWithoutExtension(path).ToLowerInvariant()).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void TileRow_compares_its_entries()
+    {
+        var a = new LibraryEntry { Id = "a", Name = "A", Target = "a" };
+        var b = new LibraryEntry { Id = "b", Name = "B", Target = "b" };
+        Assert.AreEqual(new TileRow([a, b], false), new TileRow([a, b], false));
+        Assert.AreNotEqual(new TileRow([a, b], false), new TileRow([b, a], false));
+        Assert.AreNotEqual(new TileRow([a], false), new TileRow([a], true));
     }
 }

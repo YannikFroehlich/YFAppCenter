@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -25,6 +25,8 @@ namespace YFAppCenter;
 public sealed class LibraryEntry : INotifyPropertyChanged
 {
     private ImageSource? icon;
+    private Task? iconLoading;
+    private bool isRunning;
     private TimeSpan? playtime;
 
     /// <summary>"Steam:123" für erkannte Spiele, "manual:…" für selbst hinzugefügte Einträge.</summary>
@@ -53,12 +55,55 @@ public sealed class LibraryEntry : INotifyPropertyChanged
     public string? CustomIconPath { get; set; }
     public string? CustomCoverPath { get; set; }
 
-    [JsonIgnore] public bool IsRunning { get; set; }
+    [JsonIgnore]
+    public bool IsRunning
+    {
+        get => isRunning;
+        set
+        {
+            if (isRunning != value)
+            {
+                isRunning = value;
+                Notify(nameof(IsRunning));
+            }
+        }
+    }
+
     [JsonIgnore] public string DisplayName => CustomName ?? Name;
     [JsonIgnore] public string LaunchTarget => CustomTarget ?? Target;
     [JsonIgnore] public string? IconSource => CustomIconPath ?? IconPath;
-    [JsonIgnore] public ImageSource? Cover => ImageCache.Load(CustomCoverPath);
-    [JsonIgnore] public ImageSource? TileArt => ImageCache.Load(CustomCoverPath ?? HeaderPath, ImageCache.TileWidth);
+    [JsonIgnore] public string? TileArtPath => CustomCoverPath ?? HeaderPath;
+
+    /// <summary>Kachelbild; null, solange es im Hintergrund lädt. Danach meldet sich die Eigenschaft von selbst.</summary>
+    [JsonIgnore]
+    public ImageSource? TileArt
+    {
+        get
+        {
+            if (TileArtPath is not { } path)
+            {
+                return null;
+            }
+
+            var loading = ImageCache.LoadTileAsync(path);
+            if (loading.IsCompleted)
+            {
+                return loading.Result;
+            }
+
+            _ = NotifyWhenLoadedAsync(loading);
+            return null;
+        }
+    }
+
+    private async Task NotifyWhenLoadedAsync(Task loading)
+    {
+        await loading;
+        Notify(nameof(TileArt));
+    }
+
+    /// <summary>Meldet eine Änderung an die Oberfläche; ohne Namen gelten alle Eigenschaften als geändert.</summary>
+    public void Notify(string property = "") => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(property));
 
     /// <summary>Gesamte Spielzeit laut YFTimeTracker; null ohne Tracker oder wenn das Spiel dort nicht vorkommt.</summary>
     [JsonIgnore]
@@ -67,8 +112,11 @@ public sealed class LibraryEntry : INotifyPropertyChanged
         get => playtime;
         set
         {
-            playtime = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Subtitle)));
+            if (playtime != value)
+            {
+                playtime = value;
+                Notify(nameof(Subtitle));
+            }
         }
     }
 
@@ -89,30 +137,62 @@ public sealed class LibraryEntry : INotifyPropertyChanged
     public static string FormatPlaytime(TimeSpan time) =>
         time.TotalHours < 1 ? $"{(int)time.TotalMinutes} Min." : $"{time.TotalHours:0.#} Std.";
 
+    /// <summary>Symbol des Programms; lädt erst, wenn die Oberfläche es zum ersten Mal zeigt.</summary>
     [JsonIgnore]
     public ImageSource? Icon
     {
-        get => icon;
-        set
+        get
         {
-            icon = value;
-            IconWash = value is BitmapSource { PixelWidth: > 0, PixelHeight: > 0 } bitmap ? Halo(bitmap) : null;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Icon)));
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IconWash)));
+            _ = EnsureIconAsync();
+            return icon;
         }
     }
 
-    /// <summary>
-    /// Lichthof in der kräftigsten Farbe des Icons: ein winziges Bild, das groß gezogen weich zum Rand ausläuft.
-    /// Wirkt wie ein Weichzeichner, kostet aber keinen Grafikeffekt pro Kachel.
-    /// </summary>
-    [JsonIgnore] public ImageSource? IconWash { get; private set; }
+    public Task EnsureIconAsync() => iconLoading ??= LoadIconAsync();
 
-    internal static BitmapSource Halo(BitmapSource icon)
+    private async Task LoadIconAsync()
+    {
+        var source = IconSource;
+        var loading = IconLoader.LoadAsync(source);
+        var cached = loading.IsCompleted;
+        var loaded = await loading;
+        // Inzwischen wurde ein anderes Startziel gewählt: dessen Symbol gilt.
+        if (loaded.Image is null || source != IconSource)
+        {
+            return;
+        }
+
+        (icon, IconColor) = (loaded.Image, loaded.Color);
+        Tint = new SolidColorBrush(Mix(loaded.Color, Color.FromRgb(0x1D, 0x20, 0x26), 0.34));
+        Tint.Freeze();
+        Notify(nameof(Tint));
+        // Aus dem Zwischenspeicher steht das Symbol schon da, wenn die Abfrage zurückkehrt.
+        if (!cached)
+        {
+            Notify(nameof(Icon));
+        }
+    }
+
+    /// <summary>Nach einem neuen Startziel: Symbol beim nächsten Anzeigen neu laden.</summary>
+    public void ResetIcon() => (icon, iconLoading) = (null, null);
+
+    /// <summary>Kräftigste Farbe des Symbols; null, solange es nicht geladen ist.</summary>
+    [JsonIgnore] public Color? IconColor { get; private set; }
+
+    /// <summary>Kartenfläche in der abgedunkelten Farbe des Symbols.</summary>
+    [JsonIgnore] public SolidColorBrush? Tint { get; private set; }
+
+    private static Color Mix(Color color, Color ground, double share) => Color.FromRgb(
+        (byte)(color.R * share + ground.R * (1 - share)),
+        (byte)(color.G * share + ground.G * (1 - share)),
+        (byte)(color.B * share + ground.B * (1 - share)));
+
+    /// <summary>Kräftigste Farbe eines Bildes. Kräftige Farben zählen mehr als Grau, Weiß und Schwarz; Durchsichtiges gar nicht.</summary>
+    internal static Color DominantColor(BitmapSource image)
     {
         const double sample = 16;
         var small = new FormatConvertedBitmap(
-            new TransformedBitmap(icon, new ScaleTransform(sample / icon.PixelWidth, sample / icon.PixelHeight)),
+            new TransformedBitmap(image, new ScaleTransform(sample / image.PixelWidth, sample / image.PixelHeight)),
             PixelFormats.Bgra32, null, 0);
         var pixels = new byte[small.PixelWidth * small.PixelHeight * 4];
         small.CopyPixels(pixels, small.PixelWidth * 4, 0);
@@ -120,35 +200,11 @@ public sealed class LibraryEntry : INotifyPropertyChanged
         for (var index = 0; index < pixels.Length; index += 4)
         {
             int b = pixels[index], g = pixels[index + 1], r = pixels[index + 2], a = pixels[index + 3];
-            // Kräftige Farben zählen mehr als Grau, Weiß und Schwarz; durchsichtige Pixel gar nicht.
             var weight = a / 255.0 * (0.05 + (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b))) / 255.0);
             (red, green, blue, total) = (red + r * weight, green + g * weight, blue + b * weight, total + weight);
         }
 
-        (red, green, blue) = total > 0 ? (red / total, green / total, blue / total) : (128, 128, 128);
-        // Dunkle Farben aufhellen, sonst verschwindet der Schein auf dem dunklen Hintergrund.
-        var brighten = Math.Max(1, 220 / Math.Max(1, Math.Max(red, Math.Max(green, blue))));
-
-        // Mitte voll deckend, zum Rand hin (weich ausgeglättet) durchsichtig; vormultipliertes Alpha.
-        const int size = 7;
-        var halo = new byte[size * size * 4];
-        for (var y = 0; y < size; y++)
-        {
-            for (var x = 0; x < size; x++)
-            {
-                var falloff = Math.Clamp(1 - Math.Sqrt((x - 3) * (x - 3) + (y - 3) * (y - 3)) / 3, 0, 1);
-                var alpha = falloff * falloff * (3 - 2 * falloff);
-                var index = (y * size + x) * 4;
-                halo[index] = (byte)Math.Min(255, blue * brighten * alpha);
-                halo[index + 1] = (byte)Math.Min(255, green * brighten * alpha);
-                halo[index + 2] = (byte)Math.Min(255, red * brighten * alpha);
-                halo[index + 3] = (byte)(255 * alpha);
-            }
-        }
-
-        var bitmap = BitmapSource.Create(size, size, 96, 96, PixelFormats.Pbgra32, null, halo, size * 4);
-        bitmap.Freeze();
-        return bitmap;
+        return total > 0 ? Color.FromRgb((byte)(red / total), (byte)(green / total), (byte)(blue / total)) : Colors.Gray;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -364,7 +420,7 @@ public static class Library
         Process.Start(new ProcessStartInfo(file, arguments) { UseShellExecute = true, WorkingDirectory = workingDirectory })?.Dispose();
     }
 
-    private static string? ResolveShortcutTarget(string shortcutPath)
+    internal static string? ResolveShortcutTarget(string shortcutPath)
     {
         if (!shortcutPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
         {
@@ -390,9 +446,13 @@ public static class RunningDetector
 
     public static async Task<HashSet<string>> GetRunningIdsAsync(IReadOnlyList<LibraryEntry> entries)
     {
-        var processes = await Task.Run(() => Processes.GetRunningProcessesAsync(CancellationToken.None));
-        var processKeys = processes.Select(process => process.ExecutablePathKey).ToList();
-        return entries.Where(entry => IsRunning(entry, processKeys)).Select(entry => entry.Id).ToHashSet();
+        // Auch der Abgleich läuft im Hintergrund: Einträge mal Prozesse sind schnell Zehntausende Vergleiche.
+        return await Task.Run(async () =>
+        {
+            var processes = await Processes.GetRunningProcessesAsync(CancellationToken.None);
+            var processKeys = processes.Select(process => process.ExecutablePathKey).ToList();
+            return entries.Where(entry => IsRunning(entry, processKeys)).Select(entry => entry.Id).ToHashSet();
+        });
     }
 
     internal static bool IsRunning(LibraryEntry entry, IReadOnlyList<string> processKeys) => processKeys.Any(BelongsTo(entry));
@@ -525,6 +585,12 @@ public sealed class AppSettings
     /// <summary>Reihenfolge der Listenseiten: "name", "recent" oder "playtime".</summary>
     public string Sort { get; set; } = "name";
     public bool FullscreenAtLogon { get; set; }
+    /// <summary>"cover" (passend zur App auf der Startbühne) oder ein Name aus <see cref="Accents"/>.</summary>
+    public string Accent { get; set; } = Accents.FromCover;
+    /// <summary>Kachelgröße: 0 klein, 1 mittel, 2 groß.</summary>
+    public int TileSize { get; set; } = 1;
+    /// <summary>Schnellstarter per Strg+Alt+Y.</summary>
+    public bool QuickLaunch { get; set; } = true;
 
     public bool OpensFullscreen(bool atLogon) => StartFullscreen || (atLogon && FullscreenAtLogon);
 
@@ -835,6 +901,18 @@ public static class PlaytimeReader
 
         return playtime;
     }
+
+    /// <summary>Spielzeit eines Spiels je Tag, der älteste zuerst, der letzte Wert ist heute.</summary>
+    // ponytail: fragt je Tag alle Spiele ab und nimmt die Differenz; bei sehr großer Datenbank eine eigene Abfrage schreiben.
+    public static TimeSpan[] ReadDays(string databasePath, string id, DateTimeOffset now, int days)
+    {
+        var since = Enumerable.Range(0, days)
+            .Select(day => now.Date.AddDays(day - days + 1))
+            .Select(date => Read(databasePath, now, new DateTimeOffset(date, now.Offset)).GetValueOrDefault(id))
+            .Append(TimeSpan.Zero)
+            .ToArray();
+        return since.Zip(since.Skip(1), (from, next) => from - next).ToArray();
+    }
 }
 
 public static class Uninstaller
@@ -1041,87 +1119,132 @@ public static class ImageCache
     /// </summary>
     public static int TileWidth { get; set; } = 280;
 
-    /// <summary>So klein dekodiert ergibt ein groß gezogenes Bild einen weichen Farbschein.</summary>
-    public const int GlowWidth = 16;
+    // Nur vom UI-Thread benutzt. Große Bilder (Startbühne) landen nicht hier, sie belegen je bis zu 10 MB.
+    private static readonly Dictionary<string, Task<ImageSource?>> Tiles = new(StringComparer.OrdinalIgnoreCase);
 
-    // Nur vom UI-Thread benutzt.
-    private static readonly Dictionary<(string Path, int Width), ImageSource?> Images = [];
+    // Beim schnellen Scrollen nicht alle Kerne mit Dekodieren belegen.
+    private static readonly SemaphoreSlim Decoders = new(3);
 
-    /// <summary>Lädt ein Bild verkleinert auf <paramref name="decodeWidth"/>, damit viele Kacheln wenig Speicher brauchen.</summary>
-    public static ImageSource? Load(string? path, int decodeWidth = 1600)
+    public static Task<ImageSource?> LoadTileAsync(string path) =>
+        Tiles.TryGetValue(path, out var loading) ? loading : Tiles[path] = LoadAsync(path, TileWidth);
+
+    /// <summary>Dekodiert ein Bild im Hintergrund, verkleinert auf <paramref name="decodeWidth"/>.</summary>
+    public static async Task<ImageSource?> LoadAsync(string? path, int decodeWidth)
     {
-        if (path is null || !File.Exists(path))
+        if (path is null)
         {
             return null;
         }
 
-        var key = (path.ToLowerInvariant(), decodeWidth);
-        if (!Images.TryGetValue(key, out var image))
+        await Decoders.WaitAsync();
+        try
         {
-            try
-            {
-                var bitmap = new BitmapImage();
-                bitmap.BeginInit();
-                bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                bitmap.DecodePixelWidth = decodeWidth;
-                bitmap.UriSource = new Uri(path);
-                bitmap.EndInit();
-                bitmap.Freeze();
-                image = bitmap;
-            }
-            catch (Exception exception) when (exception is IOException or NotSupportedException or UriFormatException)
-            {
-                image = null;
-            }
-
-            Images[key] = image;
+            return await Task.Run(() => Decode(path, decodeWidth));
         }
+        finally
+        {
+            Decoders.Release();
+        }
+    }
 
-        return image;
+    public static ImageSource? Decode(string path, int decodeWidth)
+    {
+        try
+        {
+            using var file = File.OpenRead(path);
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.DecodePixelWidth = decodeWidth;
+            bitmap.StreamSource = file;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException
+                                              or FileFormatException or ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            return null;
+        }
     }
 }
 
+/// <summary>Symbol samt seiner kräftigsten Farbe; beides entsteht im Hintergrund.</summary>
+public readonly record struct LoadedIcon(ImageSource? Image, Color Color);
+
 public static class IconLoader
 {
-    // Icons erscheinen in Kacheln mit 60 px und im Banner ohne Bild mit 112 px; 128 px bleiben in Kacheln auch bei
+    // Icons erscheinen in Kacheln mit 56 px und auf der Startbühne ohne Bild mit 112 px; 128 px bleiben in Kacheln auch bei
     // 200 % Skalierung scharf und brauchen ein Viertel von 256 px.
     private const int IconSize = 128;
 
     // Nur vom UI-Thread benutzt.
-    private static readonly Dictionary<string, Task<ImageSource?>> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Task<LoadedIcon>> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public static Task<ImageSource?> LoadAsync(string? path)
+    public static Task<LoadedIcon> LoadAsync(string? path)
     {
-        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        if (string.IsNullOrEmpty(path))
         {
-            return Task.FromResult<ImageSource?>(null);
+            return Task.FromResult(default(LoadedIcon));
         }
 
         if (!Cache.TryGetValue(path, out var task))
         {
-            Cache[path] = task = LoadCoreAsync(path);
+            Cache[path] = task = Task.Run(() => LoadCoreAsync(path));
         }
 
         return task;
     }
 
-    private static async Task<ImageSource?> LoadCoreAsync(string path)
+    private static async Task<LoadedIcon> LoadCoreAsync(string path)
     {
+        // Verknüpfungen öffnet StorageFile grundsätzlich nicht; dann zählt das Symbol ihres Ziels.
+        if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Library.ResolveShortcutTarget(path) is not { } target)
+            {
+                return FromShell(path);
+            }
+
+            path = target;
+        }
+
         // Bei vielen gleichzeitigen Anfragen schlägt die Shell gelegentlich fehl; ein zweiter Versuch reicht dann.
-        for (var attempt = 0; attempt < 3; attempt++)
+        for (var attempt = 0; attempt < 3 && File.Exists(path); attempt++)
         {
             if (await TryLoadAsync(path) is { } image)
             {
-                return image;
+                return new(image, LibraryEntry.DominantColor(image));
             }
 
             await Task.Delay(500);
         }
 
-        return null;
+        return FromShell(path);
     }
 
-    private static async Task<ImageSource?> TryLoadAsync(string path)
+    /// <summary>Notlösung mit nur 32 px: das Symbol, das auch der Explorer zeigt.</summary>
+    private static LoadedIcon FromShell(string path)
+    {
+        try
+        {
+            using var icon = System.Drawing.Icon.ExtractAssociatedIcon(path);
+            if (icon is null)
+            {
+                return default;
+            }
+
+            var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, System.Windows.Int32Rect.Empty, null);
+            image.Freeze();
+            return new(image, LibraryEntry.DominantColor(image));
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or Win32Exception)
+        {
+            return default;
+        }
+    }
+
+    private static async Task<BitmapSource?> TryLoadAsync(string path)
     {
         try
         {

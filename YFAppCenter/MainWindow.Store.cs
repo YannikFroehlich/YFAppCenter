@@ -23,11 +23,10 @@ public partial class MainWindow
     private string? storeAuth;
     private readonly HashSet<string> storeBusy = [];
 
-    /// <summary>Zeigt den Store statt der Bibliothek oder umgekehrt; die WebView entsteht beim ersten Öffnen.</summary>
+    /// <summary>Zeigt oder versteckt den Store; die WebView entsteht beim ersten Öffnen.</summary>
     private void ShowStore(bool show)
     {
         StoreHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        ContentScroll.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         if (show && storeView is null)
         {
             _ = CreateStoreViewAsync();
@@ -36,7 +35,7 @@ public partial class MainWindow
 
     private async Task CreateStoreViewAsync()
     {
-        storeView = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x0a, 0x0a, 0x0b) };
+        storeView = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x15, 0x17, 0x1C) };
         StoreHost.Children.Add(storeView);
         try
         {

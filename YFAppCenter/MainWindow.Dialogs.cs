@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -34,7 +34,7 @@ public partial class MainWindow
         DialogCancel.Visibility = cancel is null ? Visibility.Collapsed : Visibility.Visible;
         var previousFocus = Keyboard.FocusedElement;
         DialogHost.Visibility = Visibility.Visible;
-        Reveal(DialogCard, TimeSpan.Zero);
+        FadeIn(DialogHost);
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
         {
             // Bei Rückfragen startet der Fokus auf „Abbrechen“, damit Enter oder die A-Taste nichts Unwiderrufliches auslöst.

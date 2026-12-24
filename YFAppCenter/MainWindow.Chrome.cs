@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -28,15 +28,35 @@ public partial class MainWindow
 
         trayUpdateItem.Click += (_, _) => AppUpdater.ApplyAndRestart();
         tray.BalloonTipClicked += (_, _) => AppUpdater.ApplyAndRestart();
-        tray.ContextMenuStrip = new System.Windows.Forms.ContextMenuStrip
+        var menu = new System.Windows.Forms.ContextMenuStrip
         {
-            Items =
+            Renderer = new System.Windows.Forms.ToolStripProfessionalRenderer(new TrayColors()) { RoundedEdges = false },
+            ShowImageMargin = false,
+            ForeColor = System.Drawing.Color.FromArgb(0xF3, 0xF4, 0xF6)
+        };
+        menu.Opening += (_, e) =>
+        {
+            e.Cancel = false;
+            menu.Items.Clear();
+            foreach (var entry in library.Where(entry => entry is { LastLaunched: not null, Hidden: false }).OrderByDescending(entry => entry.LastLaunched).Take(5))
             {
-                trayUpdateItem,
-                { "Öffnen", null, (_, _) => BringToFront() },
-                { "Beenden", null, (_, _) => Close() }
+                menu.Items.Add(entry.DisplayName.Replace("&", "&&"), null, (_, _) => Launch(entry, quietly: true));
+            }
+
+            if (menu.Items.Count > 0)
+            {
+                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+            }
+
+            menu.Items.Add(trayUpdateItem);
+            menu.Items.Add("Öffnen", null, (_, _) => BringToFront());
+            menu.Items.Add("Beenden", null, (_, _) => Close());
+            foreach (System.Windows.Forms.ToolStripItem item in menu.Items)
+            {
+                item.ForeColor = menu.ForeColor;
             }
         };
+        tray.ContextMenuStrip = menu;
         tray.MouseClick += (_, e) =>
         {
             if (e.Button == System.Windows.Forms.MouseButtons.Left)
@@ -48,6 +68,65 @@ public partial class MainWindow
         // Sonst bleibt das Symbol nach dem Beenden stehen, bis die Maus darüberfährt.
         Closed += (_, _) => tray.Dispose();
     }
+
+    /// <summary>Farben des Menüs im Infobereich, wie im Fenster.</summary>
+    private sealed class TrayColors : System.Windows.Forms.ProfessionalColorTable
+    {
+        private static readonly System.Drawing.Color Raised = System.Drawing.Color.FromArgb(0x1D, 0x20, 0x26);
+        private static readonly System.Drawing.Color Hover = System.Drawing.Color.FromArgb(0x28, 0x2C, 0x35);
+        private static readonly System.Drawing.Color Line = System.Drawing.Color.FromArgb(0x2B, 0x2F, 0x39);
+
+        public override System.Drawing.Color ToolStripDropDownBackground => Raised;
+        public override System.Drawing.Color MenuBorder => Line;
+        public override System.Drawing.Color MenuItemBorder => Hover;
+        public override System.Drawing.Color MenuItemSelected => Hover;
+        public override System.Drawing.Color MenuItemSelectedGradientBegin => Hover;
+        public override System.Drawing.Color MenuItemSelectedGradientEnd => Hover;
+        public override System.Drawing.Color SeparatorDark => Line;
+        public override System.Drawing.Color SeparatorLight => Raised;
+    }
+
+    private const int QuickLaunchHotkey = 1;
+    private const int HotkeyMessage = 0x0312;
+    private QuickLaunch? quickLaunch;
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        WindowFrame.Style(hwnd);
+        HwndSource.FromHwnd(hwnd).AddHook((IntPtr _, int message, IntPtr id, IntPtr _, ref bool handled) =>
+        {
+            if (message == HotkeyMessage && id == QuickLaunchHotkey)
+            {
+                handled = true;
+                quickLaunch ??= new QuickLaunch(() => library.Where(entry => !entry.Hidden), entry => Launch(entry, quietly: true));
+                quickLaunch.Toggle();
+            }
+
+            return IntPtr.Zero;
+        });
+        ApplyHotkey();
+        Closed += (_, _) => UnregisterHotKey(hwnd, QuickLaunchHotkey);
+    }
+
+    /// <summary>Meldet Strg+Alt+Y bei Windows an oder ab. AltGr+Y ist auf deutschen Tastaturen unbelegt, das Kürzel stört also beim Tippen nicht.</summary>
+    private void ApplyHotkey()
+    {
+        const uint alt = 1, control = 2, noRepeat = 0x4000;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        UnregisterHotKey(hwnd, QuickLaunchHotkey);
+        var taken = settings.QuickLaunch && !RegisterHotKey(hwnd, QuickLaunchHotkey, alt | control | noRepeat, 'Y');
+        QuickLaunchHint.Text = taken
+            ? "Strg+Alt+Y ist gerade von einem anderen Programm belegt."
+            : "Öffnet überall ein kleines Suchfenster, auch wenn die App im Infobereich liegt.";
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 
     protected override void OnStateChanged(EventArgs e)
     {
@@ -142,15 +221,49 @@ public partial class MainWindow
             SetFullscreen(!fullscreen);
             e.Handled = true;
         }
-        else if (e.Key == Key.Escape && dialogFrame is not null)
+        else if (e.Key == Key.Escape && OverlayOpen)
         {
-            CloseDialog(false);
+            CloseOverlay();
             e.Handled = true;
         }
         else if (e.Key == Key.Enter && dialogFrame is not null && DialogInput.IsKeyboardFocused)
         {
             CloseDialog(true);
             e.Handled = true;
+        }
+        else if (Keyboard.Modifiers == ModifierKeys.Control && !OverlayOpen)
+        {
+            if (e.Key == Key.F)
+            {
+                SearchBox.Focus();
+                SearchBox.SelectAll();
+                e.Handled = true;
+            }
+            else if (e.Key is >= Key.D1 and <= Key.D8)
+            {
+                RadioButton[] pages = [.. MainNav.Children.OfType<RadioButton>(), SettingsNav];
+                pages[e.Key - Key.D1].IsChecked = true;
+                e.Handled = true;
+            }
+        }
+    }
+
+    /// <summary>Liegt gerade etwas über der Bibliothek (Dialog, Details, Startmenü-Auswahl)?</summary>
+    private bool OverlayOpen => dialogFrame is not null || DetailsHost.Visibility == Visibility.Visible || PickerHost.Visibility == Visibility.Visible;
+
+    private void CloseOverlay()
+    {
+        if (dialogFrame is not null)
+        {
+            CloseDialog(false);
+        }
+        else if (PickerHost.Visibility == Visibility.Visible)
+        {
+            ClosePicker();
+        }
+        else
+        {
+            CloseDetails();
         }
     }
 
@@ -163,7 +276,8 @@ public partial class MainWindow
         if (PresentationSource.FromVisual(this) is System.Windows.Interop.HwndSource { CompositionTarget: { } target })
         {
             target.RenderMode = IsVisible ? System.Windows.Interop.RenderMode.Default : System.Windows.Interop.RenderMode.SoftwareOnly;
-        }    }
+        }
+    }
 
     /// <summary>Holt das Fenster aus dem Infobereich nach vorne, etwa bei einem zweiten Start der App.</summary>
     public void BringToFront()
