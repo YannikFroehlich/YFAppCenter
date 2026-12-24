@@ -7,10 +7,20 @@ namespace YFAppCenter;
 /// <summary>„Aus dem Startmenü hinzufügen“: alle Verknüpfungen des Startmenüs zum Ankreuzen.</summary>
 public partial class MainWindow
 {
-    public sealed class PickItem(LibraryEntry entry)
+    /// <param name="pickedChanged">Kommt vom Wert statt vom Klick: Controller und Sprachausgabe schalten ohne Click-Ereignis um.</param>
+    public sealed class PickItem(LibraryEntry entry, Action pickedChanged)
     {
         public LibraryEntry Entry { get; } = entry;
-        public bool Picked { get; set; }
+
+        public bool Picked
+        {
+            get;
+            set
+            {
+                field = value;
+                pickedChanged();
+            }
+        }
     }
 
     private List<PickItem> pickItems = [];
@@ -29,7 +39,7 @@ public partial class MainWindow
         pickItems = found.Select(path => new PickItem(new LibraryEntry
         {
             Id = path, Name = Path.GetFileNameWithoutExtension(path), Target = path, IconPath = path
-        })).ToList();
+        }, ShowPickCount)).ToList();
         ShowPicks();
     }
 
@@ -49,8 +59,6 @@ public partial class MainWindow
     }
 
     private void OnPickerSearchChanged(object sender, TextChangedEventArgs e) => ShowPicks();
-
-    private void OnPickerItemClick(object sender, RoutedEventArgs e) => ShowPickCount();
 
     private void ClosePicker() => PickerHost.Visibility = Visibility.Collapsed;
 

@@ -357,6 +357,36 @@ public sealed class LibraryTests
     }
 
     [TestMethod]
+    public void PickItem_reports_changes_without_a_click()
+    {
+        // So schalten Controller und Sprachausgabe: das Kästchen ändert sich, ein Click-Ereignis gibt es nicht.
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var changes = 0;
+                var item = new MainWindow.PickItem(new LibraryEntry { Id = "a", Name = "A", Target = "a" }, () => changes++);
+                var box = new System.Windows.Controls.CheckBox { DataContext = item };
+                box.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, nameof(item.Picked));
+
+                ((System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(box)).Toggle();
+
+                Assert.IsTrue(item.Picked);
+                Assert.AreEqual(1, changes);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.IsNull(failure, failure?.ToString());
+    }
+
+    [TestMethod]
     public void TileRow_compares_its_entries()
     {
         var a = new LibraryEntry { Id = "a", Name = "A", Target = "a" };

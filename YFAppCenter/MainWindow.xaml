@@ -583,7 +583,7 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <CheckBox IsChecked="{Binding Picked}" Click="OnPickerItemClick" Padding="0" Margin="0,0,10,0" Height="50" AutomationProperties.Name="{Binding Entry.DisplayName}">
+                                    <CheckBox IsChecked="{Binding Picked}" Padding="0" Margin="0,0,10,0" Height="50" AutomationProperties.Name="{Binding Entry.DisplayName}">
                                         <StackPanel Orientation="Horizontal">
                                             <Image Source="{Binding Entry.Icon}" Width="30" Height="30" RenderOptions.BitmapScalingMode="HighQuality" />
                                             <TextBlock Text="{Binding Entry.DisplayName}" Margin="14,0,0,0" VerticalAlignment="Center" />
