@@ -34,7 +34,6 @@
             <Setter Property="ContextMenu" Value="{StaticResource TileMenu}" />
             <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}" />
             <EventSetter Event="Click" Handler="OnTileClick" />
-            <EventSetter Event="MouseDown" Handler="OnTileMouseDown" />
             <EventSetter Event="ContextMenuOpening" Handler="OnTileContextMenuOpening" />
         </Style>
 
@@ -445,7 +444,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <TextBlock LineHeight="26" Foreground="{StaticResource MutedBrush}" xml:space="preserve">Strg+F&#x0a;Strg+1 bis Strg+8&#x0a;F11&#x0a;Mittlere Maustaste</TextBlock>
-                            <TextBlock Grid.Column="1" LineHeight="26" xml:space="preserve">In die Suche springen&#x0a;Bereich wechseln&#x0a;Vollbild&#x0a;Details einer Kachel</TextBlock>
+                            <TextBlock Grid.Column="1" LineHeight="26" xml:space="preserve">In die Suche springen&#x0a;Bereich wechseln&#x0a;Vollbild&#x0a;Klicken oder halten: scrollen</TextBlock>
                         </Grid>
                         <TextBlock x:Name="VersionText" Style="{StaticResource SettingHint}" Margin="0,30,0,0" />
                     </StackPanel>
@@ -638,5 +637,12 @@
                 <TextBlock Text="Wird gestartet …" Margin="0,8,0,0" HorizontalAlignment="Center" Foreground="{StaticResource MutedBrush}" />
             </StackPanel>
         </Grid>
+
+        <!-- Startpunkt beim Scrollen mit der mittleren Maustaste (MainWindow.AutoScroll.cs) -->
+        <Border x:Name="AutoScrollMark" Grid.RowSpan="2" Grid.ColumnSpan="2" Width="34" Height="34" CornerRadius="17" HorizontalAlignment="Left" VerticalAlignment="Top"
+                IsHitTestVisible="False" Visibility="Collapsed" Background="{StaticResource RaisedBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5">
+            <Path Data="M 0,5 L 5,0 L 10,5 M 0,13 L 5,18 L 10,13" Stroke="{StaticResource TextBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Border>
     </Grid>
 </Window>

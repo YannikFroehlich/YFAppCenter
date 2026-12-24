@@ -216,6 +216,16 @@ public partial class MainWindow
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);
+        if (autoScroller is not null)
+        {
+            StopAutoScroll();
+            e.Handled = e.Key == Key.Escape;
+            if (e.Handled)
+            {
+                return;
+            }
+        }
+
         if (e.Key == Key.F11)
         {
             SetFullscreen(!fullscreen);

@@ -765,14 +765,6 @@ public partial class MainWindow : Window
 
     private void OnTileClick(object sender, RoutedEventArgs e) => Launch(EntryOf(sender)!);
 
-    private void OnTileMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton == MouseButton.Middle)
-        {
-            ShowDetails(EntryOf(sender)!);
-        }
-    }
-
     private void OnSortChanged(object sender, SelectionChangedEventArgs e)
     {
         if (SortBox.SelectedItem is ComboBoxItem { Tag: string sort } && sort != settings.Sort)

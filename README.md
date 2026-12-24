@@ -11,7 +11,8 @@ Ein Launcher für Windows 11, der installierte Spiele aller gängigen Launcher u
 - Eigene Programme, Spiele und Verknüpfungen per Drag & Drop, als Datei oder gesammelt aus dem Startmenü hinzufügen
 - Schnellstarter: Strg+Alt+Y öffnet überall ein kleines Suchfenster, auch wenn die App im Infobereich liegt
 - Tolerante Suche: „gta“ findet Grand Theft Auto, kleine Tippfehler stören nicht
-- Details je App: Spielzeit mit Verlauf der letzten 14 Tage, Speicherplatz, Ablageort (Kachelmenü oder mittlere Maustaste)
+- Details je App: Spielzeit mit Verlauf der letzten 14 Tage, Speicherplatz, Ablageort (über das Kachelmenü)
+- Scrollen mit der mittleren Maustaste wie im Browser: klicken oder gedrückt halten
 - Eigenes Design mit Akzentfarbe nach Wahl oder passend zum Cover, Kacheln in drei Größen (Strg+Mausrad)
 - Startseite mit großer Bühne, „Läuft gerade“, „Zuletzt gestartet“, „Meistgespielt“ und Favoriten
 - Titelbilder, Banner und Schriftzüge aus dem Steam-Cache bzw. Steam-Shop, auch für Spiele anderer Launcher; eigene Cover-Bilder möglich
