@@ -321,6 +321,36 @@ public sealed class LibraryTests
     }
 
     [TestMethod]
+    public void OnToggled_reports_switches_without_a_click()
+    {
+        // So schalten Controller und Sprachausgabe: der Schalter ändert sich, ein Click-Ereignis gibt es nicht.
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var changes = 0;
+                var box = new System.Windows.Controls.CheckBox();
+                MainWindow.OnToggled(box, (_, _) => changes++);
+                var toggle = (System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(box);
+
+                toggle.Toggle();
+                toggle.Toggle();
+
+                Assert.AreEqual(2, changes);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.IsNull(failure, failure?.ToString());
+    }
+
+    [TestMethod]
     public void Accent_colors_are_bright_enough_for_dark_text()
     {
         var colors = Accents.Fixed.Values.Concat(new[]

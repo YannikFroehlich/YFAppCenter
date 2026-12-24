@@ -413,23 +413,23 @@
                         <TextBlock Text="In der Bibliothek auch mit Strg und Mausrad." Style="{StaticResource SettingHint}" />
 
                         <TextBlock Text="Start" Style="{StaticResource SettingTitle}" />
-                        <CheckBox x:Name="QuickLaunchBox" Style="{StaticResource Switch}" Click="OnQuickLaunchClick">
+                        <CheckBox x:Name="QuickLaunchBox" Style="{StaticResource Switch}">
                             <StackPanel>
                                 <TextBlock Text="Schnellstarter mit Strg+Alt+Y" />
                                 <TextBlock x:Name="QuickLaunchHint" Style="{StaticResource SettingHint}" Text="Öffnet überall ein kleines Suchfenster, auch wenn die App im Infobereich liegt." />
                             </StackPanel>
                         </CheckBox>
-                        <CheckBox x:Name="AutostartBox" Style="{StaticResource Switch}" Content="Mit Windows starten" Click="OnAutostartClick" />
-                        <CheckBox x:Name="FullscreenAtLogonBox" Style="{StaticResource Switch}" Click="OnStartModeClick">
+                        <CheckBox x:Name="AutostartBox" Style="{StaticResource Switch}" Content="Mit Windows starten" />
+                        <CheckBox x:Name="FullscreenAtLogonBox" Style="{StaticResource Switch}">
                             <StackPanel>
                                 <TextBlock Text="Beim Windows-Start im Vollbild öffnen" />
                                 <TextBlock Style="{StaticResource SettingHint}" Text="Sonst wartet die App nach der Anmeldung im Infobereich." />
                             </StackPanel>
                         </CheckBox>
-                        <CheckBox x:Name="StartFullscreenBox" Style="{StaticResource Switch}" Content="Immer im Vollbild starten" Click="OnStartModeClick" />
+                        <CheckBox x:Name="StartFullscreenBox" Style="{StaticResource Switch}" Content="Immer im Vollbild starten" />
 
                         <TextBlock Text="Bibliothek" Style="{StaticResource SettingTitle}" />
-                        <CheckBox x:Name="ShowHiddenBox" Style="{StaticResource Switch}" Content="Ausgeblendete Einträge anzeigen" Click="OnShowHiddenClick" />
+                        <CheckBox x:Name="ShowHiddenBox" Style="{StaticResource Switch}" Content="Ausgeblendete Einträge anzeigen" />
                         <WrapPanel>
                             <Button x:Name="RescanButton" Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Content="Spiele neu suchen" Click="OnRescanClick" />
                             <Button Style="{StaticResource SecondaryButton}" Margin="0,0,8,8" Content="Sichern …" Click="OnExportClick" />
