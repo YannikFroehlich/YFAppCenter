@@ -29,6 +29,7 @@ internal static partial class Store
     private const string PrivateCatalogUrl = "https://repo.yfserver.de/private/repo/windows.json";
 #endif
     private const string Owner = "YannikFroehlich";
+    public const string OwnRepo = Owner + "/YFAppCenter";
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
 
     /// <summary>Ein Programm aus windows.json. <see cref="Key"/> ist sein Schlüssel unter „Uninstall“ (bei Velopack die packId).</summary>
@@ -124,6 +125,19 @@ internal static partial class Store
         return (k.GetValue("InstallLocation") is string { Length: > 0 } location ? ReadVelopackVersion(location) : null)
             ?? k.GetValue("DisplayVersion") as string;
     }
+
+    /// <summary>
+    /// Installierte Programme aus dem Katalog, für die es eine neuere Version gibt. Ohne das YFAppCenter selbst
+    /// (<see cref="AppUpdater"/>) und ohne Installationen für alle Benutzer, die der Store nicht aktualisieren kann.
+    /// </summary>
+    public static List<Entry> FindUpdates(IEnumerable<Entry> catalog) =>
+        FindUpdates(catalog.Where(entry => !IsMachineInstall(entry.Key)), InstalledVersion);
+
+    internal static List<Entry> FindUpdates(IEnumerable<Entry> catalog, Func<string, string?> installedVersion) =>
+        [.. catalog.Where(entry => entry.Repo != OwnRepo && IsNewer(entry.Version, installedVersion(entry.Key)))];
+
+    private static bool IsNewer(string version, string? installed) =>
+        Velopack.SemanticVersion.TryParse(version, out var a) && Velopack.SemanticVersion.TryParse(installed ?? "", out var b) && a > b;
 
     /// <summary>Für alle Benutzer installiert (MSI): solche Programme aktualisieren sich selbst, ein Setup daneben legte eine zweite Kopie an.</summary>
     public static bool IsMachineInstall(string key)

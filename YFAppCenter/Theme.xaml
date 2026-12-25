@@ -293,14 +293,21 @@
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
                     <Border x:Name="Bg" CornerRadius="16" Background="Transparent" BorderThickness="1.5" BorderBrush="Transparent">
-                        <StackPanel VerticalAlignment="Center">
-                            <Path x:Name="Shape" Data="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Width="24" Height="24"
-                                  Stroke="{TemplateBinding Foreground}" StrokeThickness="1.8" StrokeLineJoin="Round"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                            <TextBlock Text="{TemplateBinding AutomationProperties.Name}" FontSize="11" Margin="0,4,0,0" HorizontalAlignment="Center" />
-                        </StackPanel>
+                        <Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <Path x:Name="Shape" Data="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" Width="24" Height="24"
+                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.8" StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                <TextBlock Text="{TemplateBinding AutomationProperties.Name}" FontSize="11" Margin="0,4,0,0" HorizontalAlignment="Center" />
+                            </StackPanel>
+                            <!-- Hinweispunkt: sichtbar, solange der Eintrag einen Tooltip hat (Updates im Store). -->
+                            <Ellipse x:Name="Dot" Width="9" Height="9" Margin="0,7,17,0" HorizontalAlignment="Right" VerticalAlignment="Top" Fill="{DynamicResource AccentBrush}" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="ToolTip" Value="{x:Null}">
+                            <Setter TargetName="Dot" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bg" Property="Background" Value="{StaticResource PanelBrush}" />
                             <Setter Property="Foreground" Value="{StaticResource TextBrush}" />

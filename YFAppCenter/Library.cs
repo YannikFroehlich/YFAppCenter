@@ -591,6 +591,10 @@ public sealed class AppSettings
     public int TileSize { get; set; } = 1;
     /// <summary>Schnellstarter per Strg+Alt+Y.</summary>
     public bool QuickLaunch { get; set; } = true;
+    /// <summary>Auf neue Versionen der Programme aus dem Store hinweisen.</summary>
+    public bool StoreUpdateNotices { get; set; } = true;
+    /// <summary>Schon gemeldete Updates („YFRemote 2.90.0“), damit nicht jede Anmeldung dieselben meldet.</summary>
+    public List<string> NotifiedStoreUpdates { get; set; } = [];
 
     public bool OpensFullscreen(bool atLogon) => StartFullscreen || (atLogon && FullscreenAtLogon);
 

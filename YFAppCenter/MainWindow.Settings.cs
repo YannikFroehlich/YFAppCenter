@@ -17,6 +17,7 @@ public partial class MainWindow
         FullscreenAtLogonBox.IsChecked = settings.FullscreenAtLogon;
         FullscreenAtLogonBox.IsEnabled = Autostart.IsEnabled;
         QuickLaunchBox.IsChecked = settings.QuickLaunch;
+        StoreUpdatesBox.IsChecked = settings.StoreUpdateNotices;
         SortBox.SelectedItem = SortBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == settings.Sort) ?? SortBox.Items[0];
         ((RadioButton)TileSizePanel.Children[settings.TileSize]).IsChecked = true;
         VersionText.Text = $"YF AppCenter {AppUpdater.CurrentVersion}";
@@ -30,6 +31,7 @@ public partial class MainWindow
 
         // Erst nach dem Einlesen oben, sonst würde schon das Setzen der gespeicherten Werte als Änderung gelten.
         OnToggled(QuickLaunchBox, OnQuickLaunchToggled);
+        OnToggled(StoreUpdatesBox, OnStoreUpdatesToggled);
         OnToggled(AutostartBox, OnAutostartToggled);
         OnToggled(FullscreenAtLogonBox, OnStartModeToggled);
         OnToggled(StartFullscreenBox, OnStartModeToggled);
@@ -78,6 +80,13 @@ public partial class MainWindow
         settings.StartFullscreen = StartFullscreenBox.IsChecked == true;
         settings.FullscreenAtLogon = FullscreenAtLogonBox.IsChecked == true;
         settings.Save();
+    }
+
+    private void OnStoreUpdatesToggled(object sender, RoutedEventArgs e)
+    {
+        settings.StoreUpdateNotices = StoreUpdatesBox.IsChecked == true;
+        settings.Save();
+        ShowStoreUpdates();
     }
 
     private void OnQuickLaunchToggled(object sender, RoutedEventArgs e)

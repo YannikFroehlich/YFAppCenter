@@ -73,6 +73,22 @@ public sealed class StoreTests
     }
 
     [TestMethod]
+    [DataRow("2.90.0", "2.74.2", true)]
+    [DataRow("2.10.0", "2.9.0", true)]
+    [DataRow("2.74.2-dev.124", "2.74.2-dev.23", true)]
+    [DataRow("2.74.2", "2.74.2-dev.5", true)]
+    [DataRow("2.74.2", "2.74.2", false)]
+    [DataRow("2.74.1", "2.74.2", false)]
+    [DataRow("2.74.2", null, false)]
+    [DataRow("2.74.2", "unbekannt", false)]
+    public void Finds_updates_of_installed_programs_only(string version, string? installed, bool update)
+    {
+        var entry = Store.Parse(Catalog()).Values.Single() with { Version = version };
+        Assert.HasCount(update ? 1 : 0, Store.FindUpdates([entry], _ => installed));
+        Assert.IsEmpty(Store.FindUpdates([entry with { Repo = Store.OwnRepo }], _ => installed));
+    }
+
+    [TestMethod]
     public void Hash_check_compares_the_file_content()
     {
         var path = Path.GetTempFileName();

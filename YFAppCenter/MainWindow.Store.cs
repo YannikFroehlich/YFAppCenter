@@ -142,7 +142,7 @@ public partial class MainWindow
     {
         // Immer den frischen Katalog: so installiert der Store die Version, die die Seite gerade anzeigt.
         storeCatalog = await Store.LoadCatalogAsync(StoreHttp, storeAuth);
-        if (!storeCatalog.TryGetValue(repo, out var entry) || entry.Repo == "YannikFroehlich/YFAppCenter" || !storeBusy.Add(repo))
+        if (!storeCatalog.TryGetValue(repo, out var entry) || entry.Repo == Store.OwnRepo || !storeBusy.Add(repo))
         {
             return;
         }
@@ -188,11 +188,54 @@ public partial class MainWindow
         PostInstalled();
     }
 
-    private void PostInstalled() =>
+    private void PostInstalled()
+    {
         PostStore(new { installed = storeCatalog
             .Select(kv => (Key: kv.Key, Version: Store.InstalledVersion(kv.Value.Key)))
             .Where(app => app.Version is not null)
             .ToDictionary(app => app.Key, app => app.Version) });
+        ShowStoreUpdates();
+    }
+
+    /// <summary>Sieht beim Start und alle paar Stunden nach, ob es für installierte Programme neue Versionen gibt.</summary>
+    private async Task CheckStoreUpdatesAsync()
+    {
+        try
+        {
+            storeCatalog = await Store.LoadCatalogAsync(StoreHttp, storeAuth);
+            ShowStoreUpdates();
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
+        {
+            // Kein Internet oder Store nicht erreichbar: beim nächsten Mal erneut versuchen.
+            Debug.WriteLine(e);
+        }
+    }
+
+    /// <summary>Punkt am Store-Symbol (NavItem zeigt ihn, solange es einen Tooltip gibt) und Eintrag im Infobereich.</summary>
+    private void ShowStoreUpdates()
+    {
+        var updates = settings.StoreUpdateNotices ? Store.FindUpdates(storeCatalog.Values) : [];
+        var text = updates.Count == 1 ? $"Update für {updates[0].Key}" : $"{updates.Count} Updates im Store";
+        StoreNav.ToolTip = updates.Count == 0 ? null : $"{text}: {string.Join(", ", updates.Select(entry => $"{entry.Key} {entry.Version}"))}";
+        trayStoreItem.Text = text;
+        trayStoreItem.Available = updates.Count > 0;
+
+        // Wie beim eigenen Update: melden nur, wenn man den Punkt nicht sieht, und jede Version nur einmal.
+        var fresh = updates.Select(entry => $"{entry.Key} {entry.Version}").Except(settings.NotifiedStoreUpdates).ToList();
+        if (fresh.Count > 0 && !IsVisible)
+        {
+            settings.NotifiedStoreUpdates = [.. updates.Select(entry => $"{entry.Key} {entry.Version}")];
+            settings.Save();
+            ShowTrayNotice(text, $"{string.Join(", ", fresh)}. Klicken, um den Store zu öffnen.", OpenStore);
+        }
+    }
+
+    private void OpenStore()
+    {
+        BringToFront();
+        StoreNav.IsChecked = true;
+    }
 
     private void PostStore(object message) => storeView?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(message));
 }
