@@ -251,7 +251,7 @@
                     <RadioButton Style="{StaticResource NavItem}" Tag="apps" Checked="OnNavChecked"
                                  Content="{StaticResource IconGrid}" AutomationProperties.Name="Programme" />
                     <!-- Store: zeigt apps.yfserver.de und installiert die eigenen Windows-Programme (MainWindow.Store.cs). -->
-                    <RadioButton Style="{StaticResource NavItem}" Tag="store" Checked="OnNavChecked"
+                    <RadioButton x:Name="StoreNav" Style="{StaticResource NavItem}" Tag="store" Checked="OnNavChecked"
                                  Content="{StaticResource IconBag}" AutomationProperties.Name="Store" />
                 </StackPanel>
             </ScrollViewer>
@@ -417,6 +417,12 @@
                             <StackPanel>
                                 <TextBlock Text="Schnellstarter mit Strg+Alt+Y" />
                                 <TextBlock x:Name="QuickLaunchHint" Style="{StaticResource SettingHint}" Text="Öffnet überall ein kleines Suchfenster, auch wenn die App im Infobereich liegt." />
+                            </StackPanel>
+                        </CheckBox>
+                        <CheckBox x:Name="StoreUpdatesBox" Style="{StaticResource Switch}">
+                            <StackPanel>
+                                <TextBlock Text="Auf Updates im Store hinweisen" />
+                                <TextBlock Style="{StaticResource SettingHint}" Text="Punkt am Store-Symbol und, wenn die App im Infobereich liegt, eine Benachrichtigung." />
                             </StackPanel>
                         </CheckBox>
                         <CheckBox x:Name="AutostartBox" Style="{StaticResource Switch}" Content="Mit Windows starten" />

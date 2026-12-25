@@ -18,6 +18,8 @@ public partial class MainWindow
     // Minimiert verschwindet das Fenster aus der Taskleiste und bleibt über das Tray-Symbol erreichbar.
     private readonly System.Windows.Forms.NotifyIcon tray = new() { Text = "YF AppCenter" };
     private readonly System.Windows.Forms.ToolStripMenuItem trayUpdateItem = new() { Available = false };
+    private readonly System.Windows.Forms.ToolStripMenuItem trayStoreItem = new() { Available = false };
+    private Action? trayNoticeClicked;
 
     private void SetUpTray()
     {
@@ -27,7 +29,8 @@ public partial class MainWindow
         }
 
         trayUpdateItem.Click += (_, _) => AppUpdater.ApplyAndRestart();
-        tray.BalloonTipClicked += (_, _) => AppUpdater.ApplyAndRestart();
+        trayStoreItem.Click += (_, _) => OpenStore();
+        tray.BalloonTipClicked += (_, _) => trayNoticeClicked?.Invoke();
         var menu = new System.Windows.Forms.ContextMenuStrip
         {
             Renderer = new System.Windows.Forms.ToolStripProfessionalRenderer(new TrayColors()) { RoundedEdges = false },
@@ -49,6 +52,7 @@ public partial class MainWindow
             }
 
             menu.Items.Add(trayUpdateItem);
+            menu.Items.Add(trayStoreItem);
             menu.Items.Add("Öffnen", null, (_, _) => BringToFront());
             menu.Items.Add("Beenden", null, (_, _) => Close());
             foreach (System.Windows.Forms.ToolStripItem item in menu.Items)
@@ -67,6 +71,13 @@ public partial class MainWindow
         tray.Visible = true;
         // Sonst bleibt das Symbol nach dem Beenden stehen, bis die Maus darüberfährt.
         Closed += (_, _) => tray.Dispose();
+    }
+
+    /// <summary>Windows-Benachrichtigung; ein Klick darauf führt <paramref name="clicked"/> der zuletzt gezeigten aus.</summary>
+    private void ShowTrayNotice(string title, string text, Action clicked)
+    {
+        trayNoticeClicked = clicked;
+        tray.ShowBalloonTip(10000, title, text, System.Windows.Forms.ToolTipIcon.Info);
     }
 
     /// <summary>Farben des Menüs im Infobereich, wie im Fenster.</summary>

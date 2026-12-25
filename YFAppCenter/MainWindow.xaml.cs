@@ -93,8 +93,8 @@ public partial class MainWindow : Window
             padTimer.Stop();
         };
         AppUpdater.SyncInstalledVersion();
-        Loaded += async (_, _) => await CheckForUpdateAsync();
-        updateTimer.Tick += async (_, _) => await CheckForUpdateAsync();
+        Loaded += async (_, _) => await CheckAllUpdatesAsync();
+        updateTimer.Tick += async (_, _) => await CheckAllUpdatesAsync();
         updateTimer.Start();
     }
 
@@ -110,6 +110,12 @@ public partial class MainWindow : Window
     // Läuft die App per Autostart tagelang, soll sie trotzdem neue Versionen finden.
     private readonly System.Windows.Threading.DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(6) };
 
+    private async Task CheckAllUpdatesAsync()
+    {
+        await CheckForUpdateAsync();
+        await CheckStoreUpdatesAsync();
+    }
+
     private async Task CheckForUpdateAsync()
     {
         try
@@ -123,8 +129,7 @@ public partial class MainWindow : Window
                 // Im Infobereich (etwa nach dem Autostart) sieht man den Hinweis im Fenster nicht; einmal pro Version melden.
                 if (!IsVisible)
                 {
-                    tray.ShowBalloonTip(10000, "Update verfügbar", $"YF AppCenter {version} ist bereit. Klicken, um es jetzt zu installieren.",
-                        System.Windows.Forms.ToolTipIcon.Info);
+                    ShowTrayNotice("Update verfügbar", $"YF AppCenter {version} ist bereit. Klicken, um es jetzt zu installieren.", AppUpdater.ApplyAndRestart);
                 }
             }
         }
