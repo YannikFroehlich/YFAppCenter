@@ -141,7 +141,17 @@ public partial class MainWindow
     private async Task InstallFromStoreAsync(string repo)
     {
         // Immer den frischen Katalog: so installiert der Store die Version, die die Seite gerade anzeigt.
-        storeCatalog = await Store.LoadCatalogAsync(StoreHttp, storeAuth);
+        try
+        {
+            storeCatalog = await Store.LoadCatalogAsync(StoreHttp, storeAuth);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+        {
+            // Sonst passierte nach dem Klick sichtbar nichts.
+            PostStore(new { repo, progress = (object?)null, error = "Store nicht erreichbar" });
+            return;
+        }
+
         if (!storeCatalog.TryGetValue(repo, out var entry) || entry.Repo == Store.OwnRepo || !storeBusy.Add(repo))
         {
             return;
@@ -177,7 +187,7 @@ public partial class MainWindow
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException
                                        or TaskCanceledException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            error = ex is HttpRequestException or TaskCanceledException ? "Download fehlgeschlagen" : ex.Message;
+            error = ex is HttpRequestException or HttpIOException or TaskCanceledException ? "Download fehlgeschlagen" : ex.Message;
         }
         finally
         {

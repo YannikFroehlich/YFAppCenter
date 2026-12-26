@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace YFAppCenter.Tests;
@@ -113,5 +115,67 @@ public sealed class StoreTests
         Assert.IsFalse(Store.IsPathInDirectory(Path.Combine(Path.GetTempPath(), "YFRemote2", "YFRemote.exe"), dir));
         Assert.IsFalse(Store.IsPathInDirectory(null, dir));
         Assert.IsFalse(Store.IsPathInDirectory("", dir));
+    }
+
+    [TestMethod]
+    public void Closing_ends_a_program_that_is_started_again_meanwhile()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var exe = Path.Combine(dir, "ping.exe");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), exe);
+        // cmd liegt außerhalb des Ordners und startet das Programm nach dem Beenden noch einmal.
+        var run = $"\"{exe}\" -n 60 127.0.0.1";
+        using var outer = Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{run} & {run}\"") { CreateNoWindow = true, UseShellExecute = false })!;
+        try
+        {
+            Assert.IsTrue(SpinWait.SpinUntil(() => Store.ProcessesInDirectory(dir).Count > 0, 5000), "Programm läuft nicht");
+            Store.CloseProcessesInDirectory(dir);
+            Assert.IsEmpty(Store.ProcessesInDirectory(dir));
+            // Frei für den Installer: ersetzbar.
+            File.WriteAllText(exe, "neu");
+        }
+        finally
+        {
+            if (!outer.HasExited)
+            {
+                outer.Kill(entireProcessTree: true);
+                outer.WaitForExit();
+            }
+
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [TestMethod]
+    public async Task Download_starts_again_when_the_connection_stalls()
+    {
+        var server = new StallingServer();
+        var entry = Store.Parse(Catalog()).Values.Single() with
+        {
+            Name = $"{Guid.NewGuid():N}.exe",
+            Sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        var path = await Store.DownloadAsync(new HttpClient(server), entry, new Progress<double>(), stall: TimeSpan.FromMilliseconds(200));
+        try
+        {
+            Assert.AreEqual(2, server.Requests);
+            Assert.AreEqual("abc", File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Die erste Antwort bleibt nach den Kopfzeilen stehen, die zweite liefert „abc“.</summary>
+    private sealed class StallingServer : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
+            Task.FromResult(new HttpResponseMessage
+            {
+                Content = Requests++ == 0 ? new StreamContent(new System.IO.Pipelines.Pipe().Reader.AsStream()) : new StringContent("abc"),
+            });
     }
 }
