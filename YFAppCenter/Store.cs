@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace YFAppCenter;
 
@@ -167,17 +169,9 @@ internal static partial class Store
     /// </summary>
     public static async Task CloseRunningAsync(string key, CancellationToken cancel = default)
     {
-        var location = InstallLocation(key);
-        if (location is null)
+        if (InstallLocation(key) is { } location)
         {
-            return;
-        }
-
-        var stoppedAny = await Task.Run(() => CloseProcessesInDirectory(location), cancel);
-        if (stoppedAny)
-        {
-            // Kurz warten, bis Windows alle Datei-Handles im Installationsordner freigegeben hat.
-            await Task.Delay(350, cancel);
+            await Task.Run(() => CloseProcessesInDirectory(location), cancel);
         }
     }
 
@@ -201,109 +195,88 @@ internal static partial class Store
         }
     }
 
-    private static bool CloseProcessesInDirectory(string directory)
+    /// <summary>
+    /// Schließt erst sauber über das Hauptfenster (speichert Zustand) und beendet dann hart (Tray-Apps). Mehrere Runden,
+    /// weil beim Beenden noch etwas nachstarten kann, etwa der eigene Updater des Programms. Bleibt etwas übrig
+    /// (als Administrator gestartet), sagt die Meldung, was zu tun ist, statt den Installer scheitern zu lassen.
+    /// </summary>
+    internal static void CloseProcessesInDirectory(string directory)
     {
-        var selfPid = Environment.ProcessId;
-        var matched = new List<Process>();
-        foreach (var p in Process.GetProcesses())
+        for (var round = 0; round < 3; round++)
         {
-            try
+            var running = ProcessesInDirectory(directory);
+            if (running.Count == 0)
             {
-                if (p.Id == selfPid)
-                {
-                    p.Dispose();
-                    continue;
-                }
-
-                string? exe;
-                try
-                {
-                    exe = p.MainModule?.FileName;
-                }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
-                {
-                    p.Dispose();
-                    continue;
-                }
-
-                if (IsPathInDirectory(exe, directory))
-                {
-                    matched.Add(p);
-                }
-                else
-                {
-                    p.Dispose();
-                }
-            }
-            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
-            {
-                p.Dispose();
-            }
-        }
-
-        if (matched.Count == 0)
-        {
-            return false;
-        }
-
-        try
-        {
-            // Erst sauber über das Hauptfenster schließen (speichert Zustand), dann notfalls hart beenden (Tray-Apps).
-            foreach (var p in matched)
-            {
-                try
-                {
-                    if (!p.HasExited)
-                    {
-                        p.CloseMainWindow();
-                    }
-                }
-                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
-                {
-                }
+                return;
             }
 
             var deadline = Stopwatch.StartNew();
-            foreach (var p in matched)
+            running.ForEach(p => Try(() => p.CloseMainWindow()));
+            running.ForEach(p => Try(() => p.WaitForExit((int)Math.Max(0, 2500 - deadline.ElapsedMilliseconds))));
+            running.ForEach(p => Try(() =>
             {
-                try
-                {
-                    var remaining = (int)Math.Max(0, 2500 - deadline.ElapsedMilliseconds);
-                    if (!p.HasExited && remaining > 0)
-                    {
-                        p.WaitForExit(remaining);
-                    }
-                }
-                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
-                {
-                }
-            }
-
-            foreach (var p in matched)
-            {
-                try
-                {
-                    if (!p.HasExited)
-                    {
-                        p.Kill(entireProcessTree: true);
-                        p.WaitForExit(3000);
-                    }
-                }
-                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
-                {
-                }
-            }
-
-            return true;
+                p.Kill(entireProcessTree: true);
+                p.WaitForExit(3000);
+            }));
+            running.ForEach(p => p.Dispose());
+            // Kurz warten, bis Windows alle Datei-Handles im Installationsordner freigegeben hat.
+            Thread.Sleep(350);
         }
-        finally
+
+        var left = ProcessesInDirectory(directory);
+        if (left.Count > 0)
         {
-            foreach (var p in matched)
+            var name = left[0].ProcessName;
+            left.ForEach(p => p.Dispose());
+            throw new InvalidOperationException($"{name} läuft noch und lässt sich nicht beenden, bitte selbst schließen");
+        }
+
+        // Schon beendet oder kein Zugriff: entscheidend ist nur, was danach noch läuft.
+        static void Try(Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
+            {
+            }
+        }
+    }
+
+    internal static List<Process> ProcessesInDirectory(string directory)
+    {
+        var found = new List<Process>();
+        foreach (var p in Process.GetProcesses())
+        {
+            if (p.Id != Environment.ProcessId && IsPathInDirectory(ExecutablePath(p.Id), directory))
+            {
+                found.Add(p);
+            }
+            else
             {
                 p.Dispose();
             }
         }
+
+        return found;
     }
+
+    /// <summary>Anders als Process.MainModule auch für Prozesse, die als Administrator laufen.</summary>
+    private static string? ExecutablePath(int processId)
+    {
+        const uint queryLimitedInformation = 0x1000;
+        using var handle = OpenProcess(queryLimitedInformation, false, processId);
+        var path = new char[32768];
+        var length = path.Length;
+        return !handle.IsInvalid && QueryFullProcessImageName(handle, 0, path, ref length) ? new string(path, 0, length) : null;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, [Out] char[] path, ref int length);
 
     private static RegistryKey? OpenUninstall(string key, out bool machine)
     {
@@ -326,8 +299,27 @@ internal static partial class Store
         }
     }
 
-    /// <summary>Lädt den Installer in einen eigenen Temp-Ordner und prüft die Prüfsumme; bei Abweichung wird die Datei gelöscht.</summary>
-    public static async Task<string> DownloadAsync(HttpClient http, Entry entry, IProgress<double> progress, CancellationToken cancel = default)
+    /// <summary>
+    /// Lädt den Installer in einen eigenen Temp-Ordner und prüft die Prüfsumme; bei Abweichung wird die Datei gelöscht.
+    /// Bricht die Verbindung ab oder kommt <paramref name="stall"/> lang nichts mehr, beginnt der Download neu, höchstens dreimal.
+    /// </summary>
+    public static async Task<string> DownloadAsync(HttpClient http, Entry entry, IProgress<double> progress, CancellationToken cancel = default, TimeSpan? stall = null)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await DownloadOnceAsync(http, entry, progress, stall ?? TimeSpan.FromSeconds(30), cancel);
+            }
+            catch (Exception e) when (attempt < 3 && !cancel.IsCancellationRequested
+                                          && e is HttpRequestException or HttpIOException or OperationCanceledException)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(attempt), cancel);
+            }
+        }
+    }
+
+    private static async Task<string> DownloadOnceAsync(HttpClient http, Entry entry, IProgress<double> progress, TimeSpan stall, CancellationToken cancel)
     {
         var folder = Path.Combine(Path.GetTempPath(), "YFAppCenter-Store");
         Directory.CreateDirectory(folder);
@@ -340,9 +332,17 @@ internal static partial class Store
             await using var target = File.Create(path);
             var buffer = new byte[81920];
             long done = 0;
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancel)) > 0)
+            // HttpClient.Timeout gilt nur bis zu den Kopfzeilen: ohne eigene Frist hinge ein stehender Download für immer.
+            using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            while (true)
             {
+                stalled.CancelAfter(stall);
+                var read = await source.ReadAsync(buffer, stalled.Token);
+                if (read == 0)
+                {
+                    break;
+                }
+
                 await target.WriteAsync(buffer.AsMemory(0, read), cancel);
                 done += read;
                 if (total > 0)
@@ -382,7 +382,15 @@ internal static partial class Store
         }
         finally
         {
-            File.Delete(path);
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Noch gesperrt (Virenscanner): die Installation ist trotzdem fertig, der nächste Download überschreibt die Datei.
+                Debug.WriteLine(e);
+            }
         }
     }
 
