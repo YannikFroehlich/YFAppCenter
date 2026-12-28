@@ -247,9 +247,14 @@ public partial class MainWindow
             CloseOverlay();
             e.Handled = true;
         }
-        else if (e.Key == Key.Enter && dialogFrame is not null && DialogInput.IsKeyboardFocused)
+        else if (e.Key == Key.Enter && dialogFrame is not null && (DialogInput.IsKeyboardFocused || DialogPassword.IsKeyboardFocused))
         {
             CloseDialog(true);
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Left or Key.Right && ShotHost.Visibility == Visibility.Visible)
+        {
+            StepShot(e.Key == Key.Left ? -1 : 1);
             e.Handled = true;
         }
         else if (Keyboard.Modifiers == ModifierKeys.Control && !OverlayOpen)
@@ -269,8 +274,9 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>Liegt gerade etwas über der Bibliothek (Dialog, Details, Startmenü-Auswahl)?</summary>
-    private bool OverlayOpen => dialogFrame is not null || DetailsHost.Visibility == Visibility.Visible || PickerHost.Visibility == Visibility.Visible;
+    /// <summary>Liegt gerade etwas über der Bibliothek (Dialog, Details, Startmenü-Auswahl, Bild)?</summary>
+    private bool OverlayOpen => dialogFrame is not null || DetailsHost.Visibility == Visibility.Visible || PickerHost.Visibility == Visibility.Visible
+        || StoreDetailsHost.Visibility == Visibility.Visible;
 
     private void CloseOverlay()
     {
@@ -281,6 +287,14 @@ public partial class MainWindow
         else if (PickerHost.Visibility == Visibility.Visible)
         {
             ClosePicker();
+        }
+        else if (ShotHost.Visibility == Visibility.Visible)
+        {
+            CloseShot();
+        }
+        else if (StoreDetailsHost.Visibility == Visibility.Visible)
+        {
+            CloseStoreDetails();
         }
         else
         {

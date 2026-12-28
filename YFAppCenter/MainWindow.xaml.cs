@@ -93,6 +93,7 @@ public partial class MainWindow : Window
             padTimer.Stop();
         };
         AppUpdater.SyncInstalledVersion();
+        Task.Run(Store.RemoveBrowserData);
         Loaded += async (_, _) => await CheckAllUpdatesAsync();
         updateTimer.Tick += async (_, _) => await CheckAllUpdatesAsync();
         updateTimer.Start();
@@ -113,7 +114,7 @@ public partial class MainWindow : Window
     private async Task CheckAllUpdatesAsync()
     {
         await CheckForUpdateAsync();
-        await CheckStoreUpdatesAsync();
+        await LoadStoreAsync();
     }
 
     private async Task CheckForUpdateAsync()
@@ -627,6 +628,12 @@ public partial class MainWindow : Window
         {
             SearchBox.Focus();
         }
+
+        if (StoreHost.Visibility == Visibility.Visible)
+        {
+            _ = RefreshInstalledAsync();
+        }
+
         _ = UpdateRunningAsync();
     }
 

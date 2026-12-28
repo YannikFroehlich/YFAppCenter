@@ -22,13 +22,16 @@ public partial class MainWindow
     private bool dialogConfirmed;
 
     /// <summary>Zeigt einen Dialog im Fenster und wartet wie eine MessageBox auf die Antwort; die Oberfläche läuft währenddessen weiter.</summary>
-    private bool ShowDialogCard(string title, string text, string confirm = "OK", string? cancel = null, string? input = null)
+    private bool ShowDialogCard(string title, string text, string confirm = "OK", string? cancel = null, string? input = null, bool withPassword = false)
     {
         DialogTitle.Text = title;
         DialogText.Text = text;
         DialogText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         DialogInput.Text = input ?? "";
         DialogInput.Visibility = input is null ? Visibility.Collapsed : Visibility.Visible;
+        // Nur bei einer Anmeldung stehen Namen über den Feldern.
+        DialogInputLabel.Visibility = DialogPasswordPanel.Visibility = withPassword ? Visibility.Visible : Visibility.Collapsed;
+        DialogPassword.Clear();
         DialogConfirm.Content = confirm;
         DialogCancel.Content = cancel;
         DialogCancel.Visibility = cancel is null ? Visibility.Collapsed : Visibility.Visible;

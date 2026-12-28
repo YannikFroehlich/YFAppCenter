@@ -7,7 +7,7 @@ namespace YFAppCenter;
 
 /// <summary>
 /// Scrollen mit der mittleren Maustaste wie im Browser: kurz klicken und die Maus bewegen oder gedrückt halten und ziehen.
-/// Je weiter die Maus vom Startpunkt weg ist, desto schneller. Der Store ist eine Webseite und bringt das selbst mit.
+/// Je weiter die Maus vom Startpunkt weg ist, desto schneller.
 /// </summary>
 public partial class MainWindow
 {

@@ -163,8 +163,7 @@ public sealed class LibraryEntry : INotifyPropertyChanged
         }
 
         (icon, IconColor) = (loaded.Image, loaded.Color);
-        Tint = new SolidColorBrush(Mix(loaded.Color, Color.FromRgb(0x1D, 0x20, 0x26), 0.34));
-        Tint.Freeze();
+        Tint = TintOf(loaded.Color);
         Notify(nameof(Tint));
         // Aus dem Zwischenspeicher steht das Symbol schon da, wenn die Abfrage zurückkehrt.
         if (!cached)
@@ -181,6 +180,26 @@ public sealed class LibraryEntry : INotifyPropertyChanged
 
     /// <summary>Kartenfläche in der abgedunkelten Farbe des Symbols.</summary>
     [JsonIgnore] public SolidColorBrush? Tint { get; private set; }
+
+    private static SolidColorBrush TintOf(Color color)
+    {
+        var tint = new SolidColorBrush(Mix(color, Color.FromRgb(0x1D, 0x20, 0x26), 0.34));
+        tint.Freeze();
+        return tint;
+    }
+
+    /// <summary>Wie <see cref="Tint"/>, aus einer Farbangabe wie „#6366f1“; null, wenn sie fehlt oder nicht stimmt.</summary>
+    internal static SolidColorBrush? TintOf(string? color)
+    {
+        try
+        {
+            return color is null ? null : TintOf((Color)ColorConverter.ConvertFromString(color));
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
 
     private static Color Mix(Color color, Color ground, double share) => Color.FromRgb(
         (byte)(color.R * share + ground.R * (1 - share)),
@@ -595,6 +614,8 @@ public sealed class AppSettings
     public bool StoreUpdateNotices { get; set; } = true;
     /// <summary>Schon gemeldete Updates („YFRemote 2.90.0“), damit nicht jede Anmeldung dieselben meldet.</summary>
     public List<string> NotifiedStoreUpdates { get; set; } = [];
+    /// <summary>Zugang zu den privaten Programmen im Store, verschlüsselt (<see cref="Store.ProtectLogin"/>).</summary>
+    public string? StoreLogin { get; set; }
 
     public bool OpensFullscreen(bool atLogon) => StartFullscreen || (atLogon && FullscreenAtLogon);
 

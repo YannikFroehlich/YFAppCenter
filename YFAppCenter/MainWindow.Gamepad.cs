@@ -60,6 +60,10 @@ public partial class MainWindow
         var openMenu = focused is null ? null : FindAncestor<ContextMenu>(focused);
         switch (action)
         {
+            case PadAction.Left or PadAction.Right when ShotHost.Visibility == Visibility.Visible && dialogFrame is null:
+                StepShot(action == PadAction.Left ? -1 : 1);
+                break;
+
             case PadAction.Up or PadAction.Down or PadAction.Left or PadAction.Right:
                 var direction = action switch
                 {
