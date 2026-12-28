@@ -47,13 +47,28 @@ public sealed class StoreTests
         Assert.IsEmpty(Store.Parse(Catalog(repo, url, name, sha, key)));
 
     [TestMethod]
-    public void Only_the_store_page_itself_counts_as_store()
+    public void Pictures_come_from_the_store_page_or_any_https_address()
     {
-        Assert.IsTrue(Store.IsStorePage("https://apps.yfserver.de/#/x"));
-        Assert.IsFalse(Store.IsStorePage("http://apps.yfserver.de/"));
-        Assert.IsFalse(Store.IsStorePage("https://apps.yfserver.de.evil.example/"));
-        Assert.IsFalse(Store.IsStorePage("https://yfserver.de/"));
-        Assert.IsFalse(Store.IsStorePage(null));
+        Assert.AreEqual("https://apps.yfserver.de/icons/x.png", Store.Resolve("icons/x.png")?.AbsoluteUri);
+        Assert.AreEqual("https://yfserver.de/screens/x.webp", Store.Resolve("https://yfserver.de/screens/x.webp")?.AbsoluteUri);
+        Assert.IsNull(Store.Resolve("http://yfserver.de/x.png"));
+        Assert.IsNull(Store.Resolve("file:///C:/Windows/win.ini"));
+        Assert.IsNull(Store.Resolve(null));
+    }
+
+    [TestMethod]
+    public void Reads_the_texts_of_the_store_page_without_the_app_itself()
+    {
+        var apps = Store.ParseApps("""
+            [{"id": "a", "repo": "YannikFroehlich/YFMirror", "name": "YFMirror", "summary": "Text", "link": "https://yfserver.de/", "game": true, "shots": [["a.webp", "b.webp", "Bild"]]},
+             {"id": "b", "repo": "YannikFroehlich/YFRemote.Server", "catalogKey": "private:YannikFroehlich/YFRemote.Server", "private": true, "name": "Dev", "summary": "Text"},
+             {"id": "c", "repo": "YannikFroehlich/YFAppCenter", "name": "YFAppCenter", "summary": "Text"},
+             {"id": "d", "repo": "YannikFroehlich/Ohne-Name", "summary": "Text"}, null]
+            """);
+        Assert.HasCount(2, apps);
+        Assert.IsTrue(apps[0].Game);
+        Assert.AreEqual("Bild", apps[0].Shots![0][2]);
+        Assert.AreEqual("private:YannikFroehlich/YFRemote.Server", apps[1].CatalogKey);
     }
 
     [TestMethod]
@@ -83,11 +98,69 @@ public sealed class StoreTests
     [DataRow("2.74.1", "2.74.2", false)]
     [DataRow("2.74.2", null, false)]
     [DataRow("2.74.2", "unbekannt", false)]
+    [DataRow("5.1-custom.5", "5.1-custom.4", true)]
+    [DataRow("5.1-custom.10", "5.1-custom.9", true)]
+    [DataRow("5.1-custom.5", "5.1-custom.5", false)]
     public void Finds_updates_of_installed_programs_only(string version, string? installed, bool update)
     {
-        var entry = Store.Parse(Catalog()).Values.Single() with { Version = version };
-        Assert.HasCount(update ? 1 : 0, Store.FindUpdates([entry], _ => installed));
-        Assert.IsEmpty(Store.FindUpdates([entry with { Repo = Store.OwnRepo }], _ => installed));
+        var item = Item(version);
+        item.SetInstalled(installed, machine: false);
+        Assert.AreEqual(update ? StoreState.Update : installed is null ? StoreState.Available : StoreState.Installed, item.State);
+        // Für alle Benutzer installiert: der Store kann es nicht aktualisieren und bietet es auch nicht an.
+        item.SetInstalled(installed, machine: true);
+        Assert.AreNotEqual(StoreState.Update, item.State);
+    }
+
+    private static StoreItem Item(string version = "2.74.2") => new(
+        new Store.AppInfo("YannikFroehlich/YFRemote.Server", "YFRemote", "Text", null, null, "#6366f1", null, null, false, false, false, null),
+        Store.Parse(Catalog()).Values.Single() with { Version = version });
+
+    [TestMethod]
+    public void A_download_can_be_cancelled_until_the_installer_runs()
+    {
+        var item = Item();
+        var cancel = item.Begin();
+        item.Report(0.42);
+        Assert.AreEqual("Lädt … 42 %", item.Status);
+        // Ein neuer Katalog darf den laufenden Download nicht zurücksetzen.
+        item.SetCatalog(item.Info, item.Entry with { Version = "2.75.0" });
+        Assert.AreEqual(StoreState.Downloading, item.State);
+        item.Cancel();
+        Assert.IsTrue(cancel.IsCancellationRequested);
+        item.End(null);
+        Assert.AreEqual(StoreState.Available, item.State);
+
+        cancel = item.Begin();
+        item.BeginInstall();
+        item.Cancel();
+        Assert.IsFalse(cancel.IsCancellationRequested);
+        item.End("Keine Verbindung");
+        Assert.AreEqual("Keine Verbindung", item.Status);
+        Assert.IsTrue(item.IsOffer);
+    }
+
+    [TestMethod]
+    public async Task Private_programs_need_the_saved_login()
+    {
+        var login = Store.ProtectLogin("yannik", "geheim:ä");
+        Assert.DoesNotContain("geheim", login);
+        var server = new PrivateServer();
+        Assert.IsTrue(await Store.IsValidLoginAsync(new HttpClient(server), login));
+        Assert.IsFalse(await Store.IsValidLoginAsync(new HttpClient(server), Store.ProtectLogin("yannik", "falsch")));
+        Assert.HasCount(2, await Store.LoadCatalogAsync(new HttpClient(server), login));
+        Assert.HasCount(1, await Store.LoadCatalogAsync(new HttpClient(server)));
+        // Von einem anderen PC übernommene Einstellungen: wie nicht angemeldet.
+        Assert.HasCount(1, await Store.LoadCatalogAsync(new HttpClient(server), "bm9wZQ=="));
+    }
+
+    private sealed class PrivateServer : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            var allowed = !request.RequestUri!.AbsolutePath.StartsWith("/private/", StringComparison.Ordinal)
+                || request.Headers.Authorization?.Parameter == Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("yannik:geheim:ä"));
+            return Task.FromResult(new HttpResponseMessage(allowed ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.Unauthorized) { Content = new StringContent(Catalog()) });
+        }
     }
 
     [TestMethod]

@@ -1,8 +1,12 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -11,22 +15,19 @@ using Microsoft.Win32.SafeHandles;
 namespace YFAppCenter;
 
 /// <summary>
-/// Store für die eigenen Windows-Programme. Die Seite ist apps.yfserver.de (Repo yf-apps, dort web/app.js), der Katalog
-/// repo.yfserver.de/repo/windows.json (yf-apps/windows.tsv). Installiert wird nur, was im Katalog steht, aus den
-/// GitHub-Releases des Projekts kommt und dessen SHA-256 stimmt; die Programme aktualisieren sich danach selbst (Velopack).
+/// Store für die eigenen Windows-Programme. Texte und Bilder stehen in apps.yfserver.de/windows-apps.json (Repo yf-apps, dort web/),
+/// Versionen und Installer in repo.yfserver.de/repo/windows.json (yf-apps/windows.tsv). Installiert wird nur, was aus den
+/// GitHub-Releases des Projekts kommt und dessen SHA-256 stimmt; die meisten Programme aktualisieren sich danach selbst.
 /// </summary>
-internal static partial class Store
+public static partial class Store
 {
 #if DEBUG
-    // Zum Testen einer lokalen Store-Seite vor dem Deploy, etwa YFAPPCENTER_STORE_URL=http://localhost:4324/
-    public static readonly string PageUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_STORE_URL") ?? "https://apps.yfserver.de/";
-#else
-    public const string PageUrl = "https://apps.yfserver.de/";
-#endif
-#if DEBUG
+    // Zum Testen vor dem Deploy, etwa YFAPPCENTER_STORE_URL=http://localhost:4324/
+    private static readonly string SiteUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_STORE_URL") ?? "https://apps.yfserver.de/";
     private static readonly string CatalogUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_CATALOG_URL") ?? "https://repo.yfserver.de/repo/windows.json";
     private static readonly string PrivateCatalogUrl = Environment.GetEnvironmentVariable("YFAPPCENTER_PRIVATE_CATALOG_URL") ?? "https://repo.yfserver.de/private/repo/windows.json";
 #else
+    private const string SiteUrl = "https://apps.yfserver.de/";
     private const string CatalogUrl = "https://repo.yfserver.de/repo/windows.json";
     private const string PrivateCatalogUrl = "https://repo.yfserver.de/private/repo/windows.json";
 #endif
@@ -35,30 +36,85 @@ internal static partial class Store
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
 
     /// <summary>Ein Programm aus windows.json. <see cref="Key"/> ist sein Schlüssel unter „Uninstall“ (bei Velopack die packId).</summary>
-    public sealed record Entry(string Repo, string Version, string Name, string Url, string Sha256, string Key);
+    public sealed record Entry(string Repo, string Version, string Name, string Url, string Sha256, string Key, long Size, DateTimeOffset? Date);
 
-    public static string DataFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YFAppCenter", "WebView2");
+    /// <summary>
+    /// Texte und Bilder eines Programms aus windows-apps.json. <paramref name="Manual"/>: aktualisiert sich nicht selbst.
+    /// <paramref name="Shots"/>: je Bild die volle Größe, die Vorschau und eine Beschreibung.
+    /// </summary>
+    public sealed record AppInfo(string Repo, string Name, string Summary, string? Description, string? Icon, string? Color,
+        string? Link, string? Needs, bool Private, bool Manual, bool Game, string[][]? Shots)
+    {
+        /// <summary>Schlüssel im Katalog von <see cref="LoadCatalogAsync"/>.</summary>
+        public string CatalogKey => Private ? PrivatePrefix + Repo : Repo;
 
-    /// <summary>Nur die Store-Seite selbst darf in der WebView laufen und Installationen anstoßen.</summary>
-    public static bool IsStorePage(string? uri) =>
-        Uri.TryCreate(uri, UriKind.Absolute, out var u) && new Uri(PageUrl) is var page
-        && u.Scheme == page.Scheme && u.IdnHost == page.IdnHost && u.Port == page.Port;
+        /// <summary>Gleicher Inhalt? Der eingebaute Vergleich sähe bei den Bildern nur auf die Adresse der Liste.</summary>
+        public bool SameAs(AppInfo other) => JsonSerializer.Serialize(this) == JsonSerializer.Serialize(other);
+    }
 
-    public static async Task<Dictionary<string, Entry>> LoadCatalogAsync(HttpClient http, string? basicAuthToken = null, CancellationToken cancel = default)
+    private const string PrivatePrefix = "private:";
+
+    public static async Task<List<AppInfo>> LoadAppsAsync(HttpClient http, CancellationToken cancel = default) =>
+        ParseApps(await http.GetStringAsync(new Uri(new Uri(SiteUrl), "windows-apps.json"), cancel));
+
+    /// <summary>Liest windows-apps.json, ohne das YFAppCenter selbst: es aktualisiert sich über <see cref="AppUpdater"/>.</summary>
+    internal static List<AppInfo> ParseApps(string json) =>
+        [.. (JsonSerializer.Deserialize<List<AppInfo?>>(json, JsonSerializerOptions.Web) ?? [])
+            .OfType<AppInfo>().Where(app => app is { Repo: not (null or OwnRepo), Name: not null, Summary: not null })];
+
+    /// <summary>Volle Adresse eines Bildes; relative gelten ab der Store-Seite. Nur https, zum Testen auch die lokale Seite.</summary>
+    internal static Uri? Resolve(string? url) =>
+        url is not null && Uri.TryCreate(new Uri(SiteUrl), url, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttps || uri.GetLeftPart(UriPartial.Authority) == new Uri(SiteUrl).GetLeftPart(UriPartial.Authority)) ? uri : null;
+
+    /// <summary>Zugang zum privaten Bereich, verschlüsselt für diesen Windows-Benutzer; so steht er in den Einstellungen.</summary>
+    public static string ProtectLogin(string user, string password) => Convert.ToBase64String(ProtectedData.Protect(
+        Encoding.UTF8.GetBytes(Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}"))), null, DataProtectionScope.CurrentUser));
+
+    private static string? BasicToken(string? login)
+    {
+        try
+        {
+            return login is null ? null : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(login), null, DataProtectionScope.CurrentUser));
+        }
+        catch (Exception e) when (e is CryptographicException or FormatException)
+        {
+            // Einstellungen von einem anderen PC oder Benutzer: wie nicht angemeldet.
+            return null;
+        }
+    }
+
+    private static HttpRequestMessage PrivateCatalogRequest(string token) =>
+        new(HttpMethod.Get, PrivateCatalogUrl) { Headers = { Authorization = new AuthenticationHeaderValue("Basic", token) } };
+
+    /// <summary>Stimmen Benutzername und Passwort? Wirft, wenn der Store nicht erreichbar ist.</summary>
+    public static async Task<bool> IsValidLoginAsync(HttpClient http, string login)
+    {
+        using var request = PrivateCatalogRequest(BasicToken(login) ?? "");
+        using var response = await http.SendAsync(request);
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            return false;
+        }
+
+        response.EnsureSuccessStatusCode();
+        return true;
+    }
+
+    public static async Task<Dictionary<string, Entry>> LoadCatalogAsync(HttpClient http, string? login = null, CancellationToken cancel = default)
     {
         var catalog = Parse(await http.GetStringAsync(CatalogUrl, cancel));
-        if (!string.IsNullOrWhiteSpace(basicAuthToken))
+        if (BasicToken(login) is { } token)
         {
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, PrivateCatalogUrl);
-                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", basicAuthToken);
+                using var req = PrivateCatalogRequest(token);
                 using var res = await http.SendAsync(req, cancel);
                 if (res.IsSuccessStatusCode)
                 {
                     foreach (var (repo, entry) in Parse(await res.Content.ReadAsStringAsync(cancel)))
                     {
-                        catalog["private:" + repo] = entry;
+                        catalog[PrivatePrefix + repo] = entry;
                     }
                 }
             }
@@ -84,7 +140,9 @@ internal static partial class Store
             }
 
             string Text(string name) => app.Value.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
-            var entry = new Entry(app.Name, Text("version"), Text("name"), Text("url"), Text("sha256").ToLowerInvariant(), Text("key"));
+            var entry = new Entry(app.Name, Text("version"), Text("name"), Text("url"), Text("sha256").ToLowerInvariant(), Text("key"),
+                app.Value.TryGetProperty("size", out var size) && size.TryGetInt64(out var bytes) ? bytes : 0,
+                DateTimeOffset.TryParse(Text("date"), CultureInfo.InvariantCulture, out var date) ? date : null);
             if (IsSafe(entry))
             {
                 result[entry.Repo] = entry;
@@ -128,17 +186,7 @@ internal static partial class Store
             ?? k.GetValue("DisplayVersion") as string;
     }
 
-    /// <summary>
-    /// Installierte Programme aus dem Katalog, für die es eine neuere Version gibt. Ohne das YFAppCenter selbst
-    /// (<see cref="AppUpdater"/>) und ohne Installationen für alle Benutzer, die der Store nicht aktualisieren kann.
-    /// </summary>
-    public static List<Entry> FindUpdates(IEnumerable<Entry> catalog) =>
-        FindUpdates(catalog.Where(entry => !IsMachineInstall(entry.Key)), InstalledVersion);
-
-    internal static List<Entry> FindUpdates(IEnumerable<Entry> catalog, Func<string, string?> installedVersion) =>
-        [.. catalog.Where(entry => entry.Repo != OwnRepo && IsNewer(entry.Version, installedVersion(entry.Key)))];
-
-    private static bool IsNewer(string version, string? installed) =>
+    internal static bool IsNewer(string version, string? installed) =>
         Velopack.SemanticVersion.TryParse(version, out var a) && Velopack.SemanticVersion.TryParse(installed ?? "", out var b) && a > b;
 
     /// <summary>Für alle Benutzer installiert (MSI): solche Programme aktualisieren sich selbst, ein Setup daneben legte eine zweite Kopie an.</summary>
@@ -162,6 +210,14 @@ internal static partial class Store
         using var k = OpenUninstall(key, out _);
         return k?.GetValue("InstallLocation") is string { Length: > 0 } dir && Directory.Exists(dir) ? dir : null;
     }
+
+    /// <summary>Läuft gerade etwas aus dem Installationsordner des Programms?</summary>
+    public static Task<bool> IsRunningAsync(string key) => Task.Run(() =>
+    {
+        var running = InstallLocation(key) is { } location ? ProcessesInDirectory(location) : [];
+        running.ForEach(p => p.Dispose());
+        return running.Count > 0;
+    });
 
     /// <summary>
     /// Beendet alle laufenden Prozesse im Installationsordner des Programms, bevor ein Update-Setup läuft –
@@ -324,32 +380,41 @@ internal static partial class Store
         var folder = Path.Combine(Path.GetTempPath(), "YFAppCenter-Store");
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, entry.Name);
-        using (var response = await http.GetAsync(entry.Url, HttpCompletionOption.ResponseHeadersRead, cancel))
+        try
         {
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength ?? 0;
-            await using var source = await response.Content.ReadAsStreamAsync(cancel);
-            await using var target = File.Create(path);
-            var buffer = new byte[81920];
-            long done = 0;
-            // HttpClient.Timeout gilt nur bis zu den Kopfzeilen: ohne eigene Frist hinge ein stehender Download für immer.
-            using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            while (true)
+            using (var response = await http.GetAsync(entry.Url, HttpCompletionOption.ResponseHeadersRead, cancel))
             {
-                stalled.CancelAfter(stall);
-                var read = await source.ReadAsync(buffer, stalled.Token);
-                if (read == 0)
+                response.EnsureSuccessStatusCode();
+                var total = response.Content.Headers.ContentLength ?? 0;
+                await using var source = await response.Content.ReadAsStreamAsync(cancel);
+                await using var target = File.Create(path);
+                var buffer = new byte[81920];
+                long done = 0;
+                // HttpClient.Timeout gilt nur bis zu den Kopfzeilen: ohne eigene Frist hinge ein stehender Download für immer.
+                using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                while (true)
                 {
-                    break;
-                }
+                    stalled.CancelAfter(stall);
+                    var read = await source.ReadAsync(buffer, stalled.Token);
+                    if (read == 0)
+                    {
+                        break;
+                    }
 
-                await target.WriteAsync(buffer.AsMemory(0, read), cancel);
-                done += read;
-                if (total > 0)
-                {
-                    progress.Report((double)done / total);
+                    await target.WriteAsync(buffer.AsMemory(0, read), cancel);
+                    done += read;
+                    if (total > 0)
+                    {
+                        progress.Report((double)done / total);
+                    }
                 }
             }
+        }
+        catch
+        {
+            // Abgebrochen oder abgerissen: keine halbe Datei liegen lassen.
+            TryDelete(path);
+            throw;
         }
 
         if (!HashMatches(path, entry.Sha256))
@@ -382,15 +447,37 @@ internal static partial class Store
         }
         finally
         {
-            try
-            {
-                File.Delete(path);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                // Noch gesperrt (Virenscanner): die Installation ist trotzdem fertig, der nächste Download überschreibt die Datei.
-                Debug.WriteLine(e);
-            }
+            TryDelete(path);
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Noch gesperrt (Virenscanner): stört nicht, der nächste Download überschreibt die Datei.
+            Debug.WriteLine(e);
+        }
+    }
+
+    /// <summary>
+    /// Bis 0.5 war der Store eine Webseite in der App. Deren Browserdaten räumt der erste Start danach weg,
+    /// auch weil der Zugang zu den privaten Programmen dort im Klartext liegt.
+    /// </summary>
+    public static void RemoveBrowserData()
+    {
+        try
+        {
+            Directory.Delete(Path.Combine(Library.DataFolder, "WebView2"), recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Schon weg, oder noch gesperrt: dann beim nächsten Start.
+            Debug.WriteLine(e);
         }
     }
 
